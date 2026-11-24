@@ -25,6 +25,25 @@ function apiOf(role) {
 	return uniCloud.importObject(role === 'rider' ? 'xyyx-rider' : 'xyyx-user', { customUI: true })
 }
 
+function otherRole(role) {
+	return role === 'rider' ? 'user' : 'rider'
+}
+
+/**
+ * 调一次上传云对象。
+ * customUI 模式下有三种结果：成功 {code:0} / 业务失败 {code,msg} / 平台异常（抛出）。
+ * 这里把「业务失败」标成 e.business，调用方据此决定要不要换一个云对象重试。
+ */
+async function callUpload(role, payload) {
+	const res = await apiOf(role).uploadImage(payload)
+	if (!res || res.code !== 0) {
+		const e = new Error((res && res.msg) || '上传失败')
+		e.business = true
+		throw e
+	}
+	return res.data || {}
+}
+
 /** 压缩图片；不支持的平台/失败时退回原图，不阻塞流程 */
 export function compressImage(src, opts = {}) {
 	return new Promise((resolve) => {
@@ -70,7 +89,12 @@ async function compressToTarget(filePath, target, baseW, baseQ) {
 		{ width: 1000, quality: 50 },
 		{ width: 900, quality: 45 },
 		{ width: 800, quality: 40 },
-		{ width: 720, quality: 35 }
+		{ width: 720, quality: 35 },
+		// 最后两档是给「压缩没生效」的图兜底的：选到的不是 JPEG、或系统压缩接口不认
+		// compressedWidth 时，前面几档大小几乎不变，只能靠更小的尺寸硬压下来。
+		// 学籍截图缩到 640 宽，学号和姓名仍然看得清。
+		{ width: 640, quality: 30 },
+		{ width: 480, quality: 25 }
 	]
 	let b64 = ''
 	for (const step of ladder) {
@@ -83,7 +107,7 @@ async function compressToTarget(filePath, target, baseW, baseQ) {
 }
 
 export async function uploadImage(filePath, opts = {}) {
-	const role = opts.role || 'user'
+	const role = opts.role === 'rider' ? 'rider' : 'user'
 	const dir = opts.dir || 'misc'
 	const baseW = Number(opts.width) || 1080
 	const baseQ = Number(opts.quality) || 60
@@ -94,15 +118,25 @@ export async function uploadImage(filePath, opts = {}) {
 	let lastId = ''
 	for (const target of targets) {
 		const b64 = await compressToTarget(filePath, target, baseW, baseQ)
-		if (b64.length > 620000) throw new Error('图片太大，换一张小一点的图片试试')
-		const res = await apiOf(role).uploadImage({
-			base64: b64,
-			ext: 'jpg',
-			dir,
-			...requestMeta()
-		})
-		if (res.code !== 0) throw new Error(res.msg || '上传失败')
-		const data = res.data || {}
+		if (b64.length > 620000) {
+			// 压到最后一档还这么大，基本是压缩没生效（比如选到的不是 JPEG、或系统不让压）。
+			// 报清楚大小，用户才知道「换一张」是有用的动作，不是瞎试。
+			const kb = Math.round((b64.length * 3) / 4 / 1024)
+			throw new Error(`图片太大（约 ${kb}KB），换一张，或先在相册里裁剪一下再选`)
+		}
+		const payload = { base64: b64, ext: 'jpg', dir, ...requestMeta() }
+		let data
+		try {
+			data = await callUpload(role, payload)
+		} catch (e) {
+			// 只有「云对象本身出问题」（没部署、函数异常、网络抖动）才换另一个云对象再试一次：
+			// 两个云对象写的是同一套云存储、同一套校验，调哪个都行，多一条路就少一类
+			// 「这个账号传不上去」。业务校验失败（限流、参数不合法）换了也一样，直接抛。
+			if (e && e.business) throw e
+			console.warn('[uploadImage] ' + role + ' 云对象异常，改用 ' + otherRole(role) + ' 重试：', (e && e.message) || e)
+			// 防重放的 nonce 全库唯一，重试必须换一个新的
+			data = await callUpload(otherRole(role), { ...payload, ...requestMeta() })
+		}
 		if (!data.fileID) throw new Error('上传返回异常')
 		lastId = data.fileID
 		if (data.stored !== false) return data.fileID

@@ -192,6 +192,7 @@ import { mapActions, mapGetters } from 'vuex'
 import WechatLoginModal from '@/components/wechat-login-modal/wechat-login-modal.vue'
 import { fmtMoney } from '@/common/rider-util.js'
 import { avatarDataUri } from '@/common/image.js'
+import { chooseOneImage, guideImageAuth } from '@/common/choose-image.js'
 import { versionText as appVersionText, versionDetail } from '@/common/version.js'
 
 export default {
@@ -399,32 +400,34 @@ export default {
 			this.inputFocused = false
 			this.showEditModal = true
 		},
-		chooseAvatar() {
-			uni.chooseImage({
-				count: 1,
-				sizeType: ['compressed'],
-				sourceType: ['album', 'camera'],
-				success: async (res) => {
-					const tempFilePath = res.tempFilePaths[0]
-					const old = this.userInfo.avatar
-					const oldHd = this.userInfo.avatar_hd
-					this.userInfo.avatar = tempFilePath
-					try {
-						// 头像压成 data URI 存资料里：不依赖云存储，不会因 uploadFile 域名白名单失败。
-						// small 给列表/聊天（每条都要带，必须小），hd 给「我的」页显示。
-						const { small, hd } = await avatarDataUri(tempFilePath)
-						await this.updateUserInfo({ avatar: small, avatar_hd: hd })
-						this.userInfo.avatar = small
-						this.userInfo.avatar_hd = hd
-						uni.setStorageSync('userInfo', this.userInfo)
-						uni.showToast({ title: '头像已更新', icon: 'success' })
-					} catch (e) {
-						this.userInfo.avatar = old
-						this.userInfo.avatar_hd = oldHd
-						uni.showToast({ title: (e && e.message) || '头像更新失败', icon: 'none' })
-					}
-				}
-			})
+		async chooseAvatar() {
+			// 选图失败要说出来：相册/隐私授权是「按账号」记的，被拒过的账号
+			// 直接调用 chooseImage 只会静默失败，看起来像「点头像没反应」。
+			const picked = await chooseOneImage()
+			if (!picked.path) {
+				if (picked.reason === 'cancel') return
+				if (picked.reason === 'auth' || picked.reason === 'privacy') guideImageAuth(picked.reason)
+				else uni.showToast({ title: picked.message, icon: 'none' })
+				return
+			}
+			const tempFilePath = picked.path
+			const old = this.userInfo.avatar
+			const oldHd = this.userInfo.avatar_hd
+			this.userInfo.avatar = tempFilePath
+			try {
+				// 头像压成 data URI 存资料里：不依赖云存储，不会因 uploadFile 域名白名单失败。
+				// small 给列表/聊天（每条都要带，必须小），hd 给「我的」页显示。
+				const { small, hd } = await avatarDataUri(tempFilePath)
+				await this.updateUserInfo({ avatar: small, avatar_hd: hd })
+				this.userInfo.avatar = small
+				this.userInfo.avatar_hd = hd
+				uni.setStorageSync('userInfo', this.userInfo)
+				uni.showToast({ title: '头像已更新', icon: 'success' })
+			} catch (e) {
+				this.userInfo.avatar = old
+				this.userInfo.avatar_hd = oldHd
+				uni.showToast({ title: (e && e.message) || '头像更新失败', icon: 'none' })
+			}
 		},
 		clearInput() {
 			this.editingValue = ''

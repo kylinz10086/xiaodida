@@ -91,6 +91,7 @@
 	const QUICK = ['我快到了', '放门口就行', '在楼下等你', '稍等一下']
 
 	import { uploadImage, thumbDataUri, resolveImageSrc, prefetchImages } from '@/common/image.js'
+	import { chooseOneImage, guideImageAuth } from '@/common/choose-image.js'
 
 	function pad(n) {
 		return n < 10 ? '0' + n : '' + n
@@ -347,29 +348,30 @@
 			send() {
 				this.pushAndSend(this.draft.trim(), 'text')
 			},
-			pickImage() {
+			async pickImage() {
 				if (this.sending) return
-				uni.chooseImage({
-					count: 1,
-					sizeType: ['compressed'],
-					sourceType: ['album', 'camera'],
-					success: async (res) => {
-						const path = res.tempFilePaths && res.tempFilePaths[0]
-						if (!path) return
-						uni.showLoading({ title: '上传中…', mask: true })
-						try {
-							// 先做一张内嵌缩略图：上屏/对方展示都不依赖云存储域名
-							const thumb = await thumbDataUri(path, { width: 480, maxLen: 12000 })
-							// 原图传得更清楚一点（1280 宽），点开预览时用
-							const fileID = await uploadImage(path, { role: this.role, dir: 'chat', width: 1280, quality: 65 })
-							uni.hideLoading()
-							this.pushAndSend(fileID, 'image', thumb)
-						} catch (e) {
-							uni.hideLoading()
-							uni.showToast({ title: (e && e.message) || '图片发送失败', icon: 'none' })
-						}
-					}
-				})
+				// 以前只写了 success 回调：相册/隐私授权被拒过的账号会静默失败，
+				// 点了「发图片」毫无反应。现在失败的每一类都给一句能照做的话。
+				const picked = await chooseOneImage()
+				if (!picked.path) {
+					if (picked.reason === 'cancel') return
+					if (picked.reason === 'auth' || picked.reason === 'privacy') guideImageAuth(picked.reason)
+					else uni.showToast({ title: picked.message, icon: 'none' })
+					return
+				}
+				const path = picked.path
+				uni.showLoading({ title: '上传中…', mask: true })
+				try {
+					// 先做一张内嵌缩略图：上屏/对方展示都不依赖云存储域名
+					const thumb = await thumbDataUri(path, { width: 480, maxLen: 12000 })
+					// 原图传得更清楚一点（1280 宽），点开预览时用
+					const fileID = await uploadImage(path, { role: this.role, dir: 'chat', width: 1280, quality: 65 })
+					uni.hideLoading()
+					this.pushAndSend(fileID, 'image', thumb)
+				} catch (e) {
+					uni.hideLoading()
+					uni.showToast({ title: (e && e.message) || '图片发送失败', icon: 'none' })
+				}
 			},
 			async pushAndSend(content, type, thumb) {
 				if (!content || this.sending) return

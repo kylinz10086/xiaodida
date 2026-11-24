@@ -16,6 +16,9 @@ node tests/image-flow.spec.js
 # 提现：自动处理 + 风控（认证、单笔/单日上限、冷却、冻结退回、0 元起提）（47 项断言）
 node tests/withdraw-flow.spec.js
 
+# 选图兜底：隐私授权 / 相册权限 / 用户取消 分别怎么处理（36 项断言，纯前端）
+node tests/choose-image.spec.js
+
 # 静态检查：.vue 的 <script> 能不能解析、<template> 标签有没有配对
 node --experimental-vm-modules tests/check-vue-scripts.js
 node tests/check-vue-templates.js
@@ -45,6 +48,13 @@ node tests/check-vue-templates.js
 - 没取件不能点送达
 - **点送达 = 订单完成 + 钱进骑手钱包**，重复点不会重复结算
 - 学号必须 15 位，并按 学年/学院专业/班级 分段解析
+
+`choose-image.spec.js` 对应「有的账号传不了学籍截图」：
+
+- 微信的隐私授权 / 相册权限是按「用户 + 小程序」记的，被拒过的账号 `chooseImage` 会直接 fail
+- 所以选图失败必须归类成 `cancel / auth / privacy / fail` 并给出能照做的文案，
+  **不能**再像以前那样 `fail: () => {}` 静默吞掉
+- 隐私授权失败时仍然要尝试一次选图（否则本来能用的账号反而选不了）
 
 ## 加测试怎么加
 

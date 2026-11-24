@@ -25,7 +25,7 @@
 
 			<view class="field">
 				<text class="label">真实姓名</text>
-				<input class="input" v-model="form.real_name" placeholder="与学号一致" maxlength="20" />
+				<input class="input" v-model="form.real_name" placeholder="与身份信息相同" maxlength="20" />
 			</view>
 
 			<view class="field">
@@ -59,10 +59,19 @@
 					<image v-if="proofPreview" :src="proofPreview" class="shot-img" mode="aspectFit" />
 					<view v-else class="shot-empty">
 						<text class="shot-plus">{{ uploading ? '…' : '＋' }}</text>
-						<text class="shot-text">{{ uploading ? '上传中' : '上传截图' }}</text>
+						<text class="shot-text">{{ uploading ? '上传中' : (proofError ? '重新上传截图' : '上传截图') }}</text>
 					</view>
 				</view>
 				<text class="shot-hint" v-if="proofPreview && !uploading" @click.stop="pickProof">点图可以换一张</text>
+
+				<!-- 选图/上传失败必须写在页面上：只在 toast 里闪一下，用户会以为「点了没反应」 -->
+				<view class="shot-fail" v-if="proofError && !uploading">
+					<text class="shot-fail-text">{{ proofError }}</text>
+					<view class="shot-acts">
+						<text class="shot-act" @click.stop="pickProof">重新选择</text>
+						<text class="shot-act" @click.stop="pickProofCamera">用相机拍一张</text>
+					</view>
+				</view>
 			</view>
 
 			<view class="agree" @click="agreed = !agreed" v-if="!edit">
@@ -91,6 +100,7 @@
 	import { mapGetters, mapActions } from 'vuex'
 	import { parseStudentNo, errText } from '@/common/rider-util.js'
 	import { uploadImage, thumbDataUri } from '@/common/image.js'
+	import { chooseOneImage, guideImageAuth } from '@/common/choose-image.js'
 
 	const PLATFORM_URL = 'https://jwmk.zcmu.edu.cn/jwglxt/'
 
@@ -106,7 +116,9 @@
 				proofFileID: '',
 				proofThumb: '',
 				proofPreview: '',
-				uploading: false
+				uploading: false,
+				/** 选图 / 上传的失败原因，直接写在页面上（只弹 toast 用户会以为点了没反应） */
+				proofError: ''
 			}
 		},
 		computed: {
@@ -152,42 +164,59 @@
 
 			/**
 			 * 选图 → 压缩 → 上传。
-			 * 缩略图（1080px / 约 120KB 以内）一起传：后台审核页面直接画它，
+			 *
+			 * 选图这一步以前只写了 success 回调，失败被静默吞掉：某个账号没同意过隐私协议、
+			 * 或者以前拒绝过相册授权时，微信会直接 fail 且不再弹窗 —— 用户看到的就是
+			 * 「点上传截图没反应」，而已经授权过的账号一切正常，于是变成「有的账号传不上去」。
+			 * 现在统一走 chooseOneImage：先补隐私授权，失败按原因给人话 + 去设置 / 改用相机。
+			 *
+			 * 缩略图（1080px / 约 150KB 以内）一起传：后台审核页面直接画它，
 			 * 不用再走云存储临时链接（那个会过期、还要配域名）。
 			 */
 			pickProof() {
+				this.doPick(['album', 'camera'])
+			},
+
+			/** 相册权限被拒时的第二条路：直接调相机 */
+			pickProofCamera() {
+				this.doPick(['camera'])
+			},
+
+			async doPick(sourceType) {
 				if (this.uploading) return
-				uni.chooseImage({
-					count: 1,
-					sizeType: ['compressed'],
-					sourceType: ['album', 'camera'],
-					success: async (img) => {
-						const path = img.tempFilePaths && img.tempFilePaths[0]
-						if (!path) return
-						this.proofPreview = path
-						this.uploading = true
-						try {
-							const fileID = await uploadImage(path, {
-								role: 'rider',
-								dir: 'student-proof',
-								width: 1200,
-								quality: 70
-							})
-							const thumb = await thumbDataUri(path, { width: 1080, maxLen: 150000 })
-							this.proofFileID = fileID
-							this.proofThumb = thumb
-							uni.showToast({ title: '截图已上传', icon: 'success' })
-						} catch (e) {
-							this.proofFileID = ''
-							this.proofThumb = ''
-							this.proofPreview = ''
-							uni.showToast({ title: (e && e.message) || '上传失败，重试一次', icon: 'none' })
-						} finally {
-							this.uploading = false
-						}
-					},
-					fail: () => {}
-				})
+				const picked = await chooseOneImage({ sourceType })
+				if (!picked.path) {
+					// 用户自己取消：不打扰，也不留红字
+					if (picked.reason === 'cancel') return
+					this.proofError = picked.message
+					if (picked.reason === 'auth' || picked.reason === 'privacy') guideImageAuth(picked.reason)
+					return
+				}
+
+				this.proofError = ''
+				this.proofPreview = picked.path
+				this.uploading = true
+				try {
+					const fileID = await uploadImage(picked.path, {
+						role: 'rider',
+						dir: 'student-proof',
+						width: 1200,
+						quality: 70
+					})
+					const thumb = await thumbDataUri(picked.path, { width: 1080, maxLen: 150000 })
+					this.proofFileID = fileID
+					this.proofThumb = thumb
+					uni.showToast({ title: '截图已上传', icon: 'success' })
+				} catch (e) {
+					console.warn('[apply] 学籍截图上传失败：', (e && e.message) || e)
+					this.proofFileID = ''
+					this.proofThumb = ''
+					this.proofPreview = ''
+					this.proofError = errText(e, '上传失败，重试一次')
+					uni.showToast({ title: this.proofError, icon: 'none' })
+				} finally {
+					this.uploading = false
+				}
 			},
 
 			async submit() {
@@ -350,6 +379,18 @@
 		font-size: 22rpx;
 		color: #007aff;
 	}
+
+	/* 选图/上传失败的提示：写在图上，不只靠 toast */
+	.shot-fail {
+		margin-top: 12rpx;
+		background: #ffecec;
+		border-radius: 14rpx;
+		padding: 14rpx 18rpx;
+	}
+
+	.shot-fail-text { display: block; font-size: 23rpx; color: #c62828; line-height: 1.6; }
+	.shot-acts { display: flex; margin-top: 8rpx; }
+	.shot-act { font-size: 23rpx; color: #007aff; margin-right: 30rpx; }
 
 
 

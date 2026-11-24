@@ -172,6 +172,7 @@ python upload_xiaodida.py --dry-run
 | HBuilderX 切换云服务商 | 目录被改名 `uniCloud-aliyun` → `uniCloud-alipay` | 脚本里自动探测 `uniCloud-*` |
 | CLI 报 `appid 不存在` | manifest 的 `__UNI__xxx` 不是账号下真实 appid | 用已注册的 appid |
 | `--assignspace` 找不到空间 | 空间未进 HBuilderX 缓存 | 只能在 UI 里刷新空间列表并绑定 |
+| `uni.chooseImage` 一点反应都没有（「有的账号传不了图」） | 微信的隐私授权 / 相册权限**按「用户 + 小程序」记**，被拒过的账号直接 fail 且不再弹窗；代码里 `fail: () => {}` 把错误吞了 | 统一走 `common/choose-image.js` 的 `chooseOneImage()`：先补隐私授权、失败给人话 + 去设置/改用相机。详见 [上传失败排查](上传失败排查.md) |
 
 ---
 
