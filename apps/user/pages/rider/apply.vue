@@ -103,7 +103,7 @@
 	import { parseStudentNo, errText } from '@/common/rider-util.js'
 	import { uploadImage, thumbDataUri } from '@/common/image.js'
 	import { chooseOneImage, handlePickFailure } from '@/common/choose-image.js'
-	import { versionText } from '@/common/version.js'
+	import { versionText, APP_VERSION } from '@/common/version.js'
 
 	const PLATFORM_URL = 'https://jwmk.zcmu.edu.cn/jwglxt/'
 
@@ -194,7 +194,8 @@
 					// 用户自己取消：不打扰，也不留红字
 					if (picked.reason === 'cancel') return
 					this.proofError = picked.message
-					this.proofDetail = picked.errMsg || ''
+					// 带上版本号：反馈问题的人截一张图，就能看出「跑的是不是最新包、报的哪一条」
+					this.proofDetail = picked.errMsg ? 'v' + APP_VERSION + ' · ' + picked.errMsg : ''
 					handlePickFailure(picked)
 					return
 				}
