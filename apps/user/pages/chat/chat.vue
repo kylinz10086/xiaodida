@@ -91,7 +91,7 @@
 	const QUICK = ['我快到了', '放门口就行', '在楼下等你', '稍等一下']
 
 	import { uploadImage, thumbDataUri, resolveImageSrc, prefetchImages } from '@/common/image.js'
-	import { chooseOneImage, guideImageAuth } from '@/common/choose-image.js'
+	import { chooseOneImage, handlePickFailure } from '@/common/choose-image.js'
 
 	function pad(n) {
 		return n < 10 ? '0' + n : '' + n
@@ -355,8 +355,8 @@
 				const picked = await chooseOneImage()
 				if (!picked.path) {
 					if (picked.reason === 'cancel') return
-					if (picked.reason === 'auth' || picked.reason === 'privacy') guideImageAuth(picked.reason)
-					else uni.showToast({ title: picked.message, icon: 'none' })
+					handlePickFailure(picked)
+					if (picked.reason === 'fail') uni.showToast({ title: picked.message, icon: 'none' })
 					return
 				}
 				const path = picked.path

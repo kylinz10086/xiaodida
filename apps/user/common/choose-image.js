@@ -62,12 +62,21 @@ export function ensurePrivacy() {
 /**
  * 把 chooseImage 的 errMsg 归类。
  * 微信不同版本 / iOS 安卓的文案不完全一样，所以用关键字兜。
+ *
+ * 这几种必须分开，因为「解法」完全不同（2026-11-24 真机反馈踩到的坑）：
+ *   undeclared —— 后台隐私保护指引里没声明「选中的照片或视频信息」，
+ *                 微信在弹窗之前就直接拒了；客户端无解，只能让管理员去后台补。
+ *                 之前把它当成「用户没同意」，于是把人引到设置页，而设置页里根本没有这一项。
+ *   banned     —— 微信把该小程序的隐私接口封禁了（action_code=2）。
+ *   privacy    —— 用户确实还没同意（或把官方弹窗关掉了），重试会再弹。
+ *   auth       —— 系统相册/相机权限被拒，要去手机设置里开。
  */
 export function classifyPickError(errMsg) {
 	const m = String(errMsg || '')
 	if (/cancel/i.test(m)) return 'cancel'
-	// 后台隐私保护指引里没声明「选中的照片或视频信息」时是这句
-	if (/privacy|scope is not declared|api scope/i.test(m)) return 'privacy'
+	if (/scope is not declared|api scope/i.test(m)) return 'undeclared'
+	if (/banned/i.test(m)) return 'banned'
+	if (/privacy/i.test(m)) return 'privacy'
 	if (/auth|permission|deny|denied|authorize|forbid/i.test(m)) return 'auth'
 	return 'fail'
 }
@@ -75,7 +84,9 @@ export function classifyPickError(errMsg) {
 /** 每一类失败给一句用户能照做的话；取消不提示 */
 export function pickErrorText(reason) {
 	if (reason === 'cancel') return ''
-	if (reason === 'privacy') return '还没同意隐私授权，暂时不能选图'
+	if (reason === 'undeclared') return '小程序隐私协议里还没声明「选择照片」，需要管理员在微信后台补'
+	if (reason === 'banned') return '微信暂时限制了本小程序的隐私接口，请联系管理员'
+	if (reason === 'privacy') return '还没同意隐私授权，点「重新选择」会再弹一次授权'
 	if (reason === 'auth') return '微信没拿到相册权限，请允许访问照片后重试'
 	return '选图失败，请再试一次'
 }
@@ -123,19 +134,39 @@ export async function chooseOneImage(opts = {}) {
 }
 
 /**
- * 相册/相机被拒绝后的引导。
- *
- * 这里能做的只有两件事：把手机里的开关位置说清楚，并尝试拉开小程序的设置页。
- * 相册权限在系统层面，openSetting 不一定列得出来，所以文案必须自己写全。
+ * 选图失败后的引导。按原因给不同的下一步：
+ *   auth               → 手机设置里开相册权限（openSetting 能到哪算哪）
+ *   privacy            → 用户没同意，点「重新选择」会再弹一次官方授权弹窗
+ *   undeclared/banned  → 后台/平台侧的问题，客户端做不了任何事，别让人白折腾
  */
 export function guideImageAuth(reason) {
-	const content =
-		reason === 'privacy'
-			? '微信需要你先同意《隐私保护指引》才能读取你选择的照片。点「重试」会再弹一次授权；如果一直不弹，请退出小程序重进，或联系管理员。'
-			: '请在「手机设置 → 微信 → 照片」里允许微信访问照片，然后再回来上传；也可以直接用相机现场拍一张。'
+	if (reason === 'privacy') {
+		uni.showModal({
+			title: '需要隐私授权',
+			content: '微信要求先同意《隐私保护指引》才能读取你选择的照片。点「重新选择」会再弹一次授权；一直不弹的话，退出小程序重进再试。',
+			showCancel: false,
+			confirmText: '知道了'
+		})
+		return
+	}
+
+	if (reason === 'undeclared' || reason === 'banned') {
+		uni.showModal({
+			title: '需要管理员处理',
+			content:
+				'这不是你手机的问题：小程序的隐私协议里还没声明「选择照片」，或微信暂时限制了该接口。把下面的错误信息发给管理员，后台补齐后就能用。',
+			showCancel: false,
+			confirmText: '知道了'
+		})
+		return
+	}
+
+	// 其它原因没有特定解法，交给调用方用 toast 带出去，这里不弹窗
+	if (reason !== 'auth') return
+
 	uni.showModal({
-		title: reason === 'privacy' ? '需要隐私授权' : '需要相册权限',
-		content,
+		title: '需要相册权限',
+		content: '请在「手机设置 → 微信 → 照片」里允许微信访问照片，然后再回来上传；也可以直接用相机现场拍一张。',
 		confirmText: '去设置',
 		cancelText: '知道了',
 		confirmColor: '#007AFF',
@@ -144,4 +175,14 @@ export function guideImageAuth(reason) {
 			uni.openSetting({ fail: () => {} })
 		}
 	})
+}
+
+/**
+ * 选图失败的统一处理（三个页面共用，免得每个页面各写一套 if）。
+ * 取消不打扰；其它原因弹一次说明。
+ */
+export function handlePickFailure(picked) {
+	const reason = picked && picked.reason
+	if (!reason || reason === 'cancel') return
+	guideImageAuth(reason)
 }

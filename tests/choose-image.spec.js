@@ -68,15 +68,23 @@ async function main() {
   eq(M.classifyPickError('chooseImage:fail system permission denied'), 'auth', '系统权限被拒')
   eq(
     M.classifyPickError('chooseImage:fail api scope is not declared in the privacy agreement'),
-    'privacy',
-    '隐私协议未声明照片信息'
+    'undeclared',
+    '隐私协议里没声明相册 → 后台问题（不是用户没同意）'
   )
+  eq(
+    M.classifyPickError('chooseImage:fail privacy permission is not authorized'),
+    'privacy',
+    '用户还没同意隐私授权'
+  )
+  eq(M.classifyPickError('chooseImage:fail privacy interface is banned'), 'banned', '隐私接口被封禁')
   eq(M.classifyPickError('chooseImage:fail the permission value is offline'), 'auth', 'permission 关键字')
   eq(M.classifyPickError('chooseImage:fail unknown'), 'fail', '其它归到 fail')
   eq(M.classifyPickError(''), 'fail', '空 errMsg 不炸')
   eq(M.pickErrorText('cancel'), '', '取消不提示')
   ok(M.pickErrorText('auth').length > 0, '权限失败有文案')
   ok(M.pickErrorText('privacy').length > 0, '隐私失败有文案')
+  ok(M.pickErrorText('undeclared').indexOf('管理员') >= 0, '未声明要指向管理员，而不是让用户去设置')
+  ok(M.pickErrorText('banned').indexOf('管理员') >= 0, '封禁也要指向管理员')
 
   console.log('\n[2] 没有 wx（H5/App/老基础库）时隐私授权直接放行')
   uninstall()
@@ -153,8 +161,17 @@ async function main() {
     opts.fail({ errMsg: 'chooseImage:fail api scope is not declared in the privacy agreement' })
   )
   r = await M.chooseOneImage()
-  eq(r.reason, 'privacy', '识别为隐私协议问题')
-  ok(/隐私/.test(r.message), '文案提到隐私：' + r.message)
+  eq(r.reason, 'undeclared', '识别为「协议没声明」而不是「用户没同意」')
+  ok(/管理员/.test(r.message), '文案指向管理员（客户端改不了）：' + r.message)
+
+  console.log('\n[7b] 这种失败不能把人引到设置页（设置页里根本没这一项）')
+  uninstall()
+  calls = installFakeUni(() => {})
+  M.handlePickFailure({ reason: 'undeclared', errMsg: 'chooseImage:fail api scope is not declared in the privacy agreement' })
+  const m7 = calls.find((c) => c.api === 'showModal')
+  ok(!!m7, '有说明弹窗')
+  ok(m7.opts.content.indexOf('管理员') >= 0, '弹窗让找管理员')
+  eq(calls.filter((c) => c.api === 'openSetting').length, 0, '不会去调 openSetting（那里没有相册开关）')
 
   console.log('\n[8] 隐私授权被拒 + 文案对不上的 fail，也要归到隐私')
   uninstall()

@@ -67,9 +67,11 @@
 				<!-- 选图/上传失败必须写在页面上：只在 toast 里闪一下，用户会以为「点了没反应」 -->
 				<view class="shot-fail" v-if="proofError && !uploading">
 					<text class="shot-fail-text">{{ proofError }}</text>
+					<text class="shot-fail-raw" v-if="proofDetail">{{ proofDetail }}</text>
 					<view class="shot-acts">
 						<text class="shot-act" @click.stop="pickProof">重新选择</text>
 						<text class="shot-act" @click.stop="pickProofCamera">用相机拍一张</text>
+						<text class="shot-act" v-if="proofDetail" @click.stop="copyProofError">复制错误信息</text>
 					</view>
 				</view>
 			</view>
@@ -100,7 +102,8 @@
 	import { mapGetters, mapActions } from 'vuex'
 	import { parseStudentNo, errText } from '@/common/rider-util.js'
 	import { uploadImage, thumbDataUri } from '@/common/image.js'
-	import { chooseOneImage, guideImageAuth } from '@/common/choose-image.js'
+	import { chooseOneImage, handlePickFailure } from '@/common/choose-image.js'
+	import { versionText } from '@/common/version.js'
 
 	const PLATFORM_URL = 'https://jwmk.zcmu.edu.cn/jwglxt/'
 
@@ -118,7 +121,9 @@
 				proofPreview: '',
 				uploading: false,
 				/** 选图 / 上传的失败原因，直接写在页面上（只弹 toast 用户会以为点了没反应） */
-				proofError: ''
+				proofError: '',
+				/** 原始错误信息：现场排查用，用户点「复制错误信息」就能发过来 */
+				proofDetail: ''
 			}
 		},
 		computed: {
@@ -189,11 +194,13 @@
 					// 用户自己取消：不打扰，也不留红字
 					if (picked.reason === 'cancel') return
 					this.proofError = picked.message
-					if (picked.reason === 'auth' || picked.reason === 'privacy') guideImageAuth(picked.reason)
+					this.proofDetail = picked.errMsg || ''
+					handlePickFailure(picked)
 					return
 				}
 
 				this.proofError = ''
+				this.proofDetail = ''
 				this.proofPreview = picked.path
 				this.uploading = true
 				try {
@@ -213,10 +220,26 @@
 					this.proofThumb = ''
 					this.proofPreview = ''
 					this.proofError = errText(e, '上传失败，重试一次')
+					this.proofDetail = '上传：' + ((e && e.message) || '')
 					uni.showToast({ title: this.proofError, icon: 'none' })
 				} finally {
 					this.uploading = false
 				}
+			},
+
+			/** 把失败现场交给管理员/开发者：一段就够，别让用户描述「反正不行」 */
+			copyProofError() {
+				const text = [
+					'【学籍截图上传失败】',
+					'原因：' + (this.proofError || ''),
+					'详情：' + (this.proofDetail || ''),
+					'版本：' + versionText(),
+					'时间：' + new Date().toLocaleString()
+				].join('\n')
+				uni.setClipboardData({
+					data: text,
+					success: () => uni.showToast({ title: '已复制，发给我就行', icon: 'none' })
+				})
 			},
 
 			async submit() {
@@ -389,6 +412,15 @@
 	}
 
 	.shot-fail-text { display: block; font-size: 23rpx; color: #c62828; line-height: 1.6; }
+	/* 原始错误信息：给管理员/开发者看，正常用户不用管 */
+	.shot-fail-raw {
+		display: block;
+		margin-top: 6rpx;
+		font-size: 20rpx;
+		color: #b26a00;
+		line-height: 1.5;
+		word-break: break-all;
+	}
 	.shot-acts { display: flex; margin-top: 8rpx; }
 	.shot-act { font-size: 23rpx; color: #007aff; margin-right: 30rpx; }
 

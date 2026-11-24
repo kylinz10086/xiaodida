@@ -192,7 +192,7 @@ import { mapActions, mapGetters } from 'vuex'
 import WechatLoginModal from '@/components/wechat-login-modal/wechat-login-modal.vue'
 import { fmtMoney } from '@/common/rider-util.js'
 import { avatarDataUri } from '@/common/image.js'
-import { chooseOneImage, guideImageAuth } from '@/common/choose-image.js'
+import { chooseOneImage, handlePickFailure } from '@/common/choose-image.js'
 import { versionText as appVersionText, versionDetail } from '@/common/version.js'
 
 export default {
@@ -406,8 +406,8 @@ export default {
 			const picked = await chooseOneImage()
 			if (!picked.path) {
 				if (picked.reason === 'cancel') return
-				if (picked.reason === 'auth' || picked.reason === 'privacy') guideImageAuth(picked.reason)
-				else uni.showToast({ title: picked.message, icon: 'none' })
+				handlePickFailure(picked)
+				if (picked.reason === 'fail') uni.showToast({ title: picked.message, icon: 'none' })
 				return
 			}
 			const tempFilePath = picked.path
