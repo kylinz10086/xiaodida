@@ -112,7 +112,8 @@ async function main() {
   console.log('\n[4] 接单后才能看到联系方式与门牌')
   const detail = await call(riderObj.getTaskDetail, 'task-0000-r1')
   eq(detail.code, 0, 'detail ok')
-  eq(detail.data.contact.mobile, '13800000002', 'full mobile for calling')
+  eq(detail.data.contact.mobile, '', '接单后详情页不下发完整号码')
+  eq(detail.data.contact.mobile_masked, '138****0002', '只给脱敏号')
   eq(detail.data.origin.detail, 'room 101', 'door detail unlocked')
   eq(detail.data.remark, 'fragile', 'remark unlocked')
 
@@ -215,7 +216,7 @@ async function main() {
   eq(badNo.code, 400, 'reject 13-digit student no')
   const badNo2 = await call(riderObj.applyRider, { real_name: 'zhangsan', student_no: '20251221140400a', mobile: '13800000009', ...meta() })
   eq(badNo2.code, 400, 'reject non-digit student no')
-  const goodNo = await call(riderObj.applyRider, { real_name: 'zhangsan', student_no: '202512211404009', mobile: '13800000009', ...meta() })
+  const goodNo = await call(riderObj.applyRider, { real_name: 'zhangsan', student_no: '202512211404009', mobile: '13800000009', student_proof: 'cloud://test/proof.jpg', ...meta() })
   eq(goodNo.code, 0, 'accept 15-digit student no')
   const riderProfile = await call(riderObj.getProfile)
   eq(riderProfile.data.student_no, '202512211404009', 'student no stored in full')

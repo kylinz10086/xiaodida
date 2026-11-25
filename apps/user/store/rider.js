@@ -1,6 +1,7 @@
 import Vue from 'vue'
 import { parseStudentNo } from '@/common/rider-util.js'
 import { AGREEMENT_VERSION } from '@/common/agreement.js'
+import { handleAuthError } from '@/common/session.js'
 
 /**
  * 骑手身份的数据层（Vuex 命名空间模块 rider）
@@ -154,21 +155,21 @@ export default {
 	actions: {
 		async fetchProfile({ commit }) {
 			const res = await api().getProfile()
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			commit('SET_PROFILE', res.data)
 			return res.data
 		},
 
 		async applyRider({ dispatch }, data) {
 			const res = await api().applyRider(withMeta(data))
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			await dispatch('fetchProfile')
 			return res
 		},
 
 		async updateProfile({ dispatch }, data) {
 			const res = await api().updateProfile(withMeta(data))
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			await dispatch('fetchProfile')
 			return res
 		},
@@ -176,27 +177,27 @@ export default {
 		/** 修正真实姓名 / 学号 / 手机号（审核通过后也能改，用于补全不足 15 位的学号） */
 		async updateRiderInfo({ dispatch }, data) {
 			const res = await api().updateRiderInfo(withMeta(data))
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			await dispatch('fetchProfile')
 			return res
 		},
 
 		async acceptAgreement() {
 			const res = await api().acceptAgreement({ version: AGREEMENT_VERSION, ...requestMeta() })
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			return res
 		},
 
 		async fetchHall({ commit }, params = {}) {
 			const res = await api().listHall(params)
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			commit('SET_HALL', (res.data.list || []).map(mapTask))
 			return res.data
 		},
 
 		async fetchDetail({ commit }, taskId) {
 			const res = await api().getTaskDetail(taskId)
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			const t = mapTask(res.data)
 			commit('SET_DETAIL', t)
 			return t
@@ -206,7 +207,7 @@ export default {
 			commit('SET_BUSY', taskId)
 			try {
 				const res = await api().grabTask(taskId, requestMeta())
-				if (res.code !== 0) throw new Error(res.msg)
+				if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 				commit('PATCH_TASK', { id: taskId, patch: { status: 2, accept_time: Date.now() } })
 				return res
 			} finally {
@@ -221,7 +222,7 @@ export default {
 			commit('SET_BUSY', taskId)
 			try {
 				const res = await api().markPicked(taskId, requestMeta(), proof, thumb)
-				if (res.code !== 0) throw new Error(res.msg)
+				if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 				// 立刻把本地状态推进到「已取件」，不等下一次拉取
 				commit('PATCH_TASK', { id: taskId, patch: { picked_time: (res.data && res.data.picked_time) || Date.now() } })
 				return res
@@ -241,7 +242,7 @@ export default {
 			commit('SET_BUSY', taskId)
 			try {
 				const res = await api().markDelivered(taskId, requestMeta(), proof, thumb)
-				if (res.code !== 0) throw new Error(res.msg)
+				if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 				const d = (res.data && res.data) || {}
 				const now = Date.now()
 				commit('PATCH_TASK', {
@@ -264,7 +265,7 @@ export default {
 			commit('SET_BUSY', taskId)
 			try {
 				const res = await api().abandonTask(taskId, reason, requestMeta())
-				if (res.code !== 0) throw new Error(res.msg)
+				if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 				return res
 			} finally {
 				commit('SET_BUSY', '')
@@ -273,7 +274,7 @@ export default {
 
 		async fetchJobs({ commit }, params = {}) {
 			const res = await api().listMyJobs(params)
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			commit('SET_JOBS', (res.data.list || []).map(mapTask))
 			commit('SET_JOB_SUMMARY', res.data.summary)
 			return res.data
@@ -281,7 +282,7 @@ export default {
 
 		async fetchWallet({ commit }) {
 			const res = await api().getWallet()
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			commit('SET_WALLET', res.data)
 			return res.data
 		},
@@ -289,13 +290,13 @@ export default {
 		/* ---------- 订单内聊天 ---------- */
 		async listChats() {
 			const res = await api().listChats()
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			return (res.data && res.data.list) || []
 		},
 
 		async chatUnread(_, taskId) {
 			const res = await api().chatUnread(taskId)
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			return (res.data && res.data.unread) || 0
 		},
 
@@ -306,7 +307,7 @@ export default {
 		async requestWithdraw(ctx, amount) {
 			const pay = uniCloud.importObject('xyyx-pay', { customUI: true })
 			const res = await pay.requestWithdraw({ amount, ...requestMeta() })
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			return res
 		},
 
@@ -314,7 +315,7 @@ export default {
 		async queryWithdraw(_, outBillNo) {
 			const pay = uniCloud.importObject('xyyx-pay', { customUI: true })
 			const res = await pay.queryWithdraw(outBillNo)
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			return res.data || {}
 		},
 
@@ -322,7 +323,7 @@ export default {
 		async fetchWithdrawals(_, limit = 8) {
 			const pay = uniCloud.importObject('xyyx-pay', { customUI: true })
 			const res = await pay.myWithdrawals(limit)
-			if (res.code !== 0) throw new Error(res.msg)
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 			return (res.data && res.data.list) || []
 		}
 	}

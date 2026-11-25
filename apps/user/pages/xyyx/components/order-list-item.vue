@@ -140,10 +140,15 @@
 			},
 			clickOperation(index) {
 				this.showOrderOperation = false;
-				if (this.currentPressItem.state == 1 && index == 0) {
-					uni.navigateTo({ url: '/pages/xyyx/release-requirements/release-requirements?item=1&type=edit' });
+				const item = this.currentPressItem || {};
+				if (item.state == 1 && index == 0) {
+					// 编辑必须把 taskId 带过去，否则编辑页会当成「新发布」再收一次钱
+					uni.setStorageSync('currentEditTaskId', item.id);
+					uni.navigateTo({ url: '/pages/xyyx/release-requirements/release-requirements?item=' + (item.type || 1) + '&type=edit' });
 				} else if (index == 1) {
-					uni.navigateTo({ url: '/pages/xyyx/requirement-detail-info/requirement-detail-info?type=completed' });
+					uni.navigateTo({
+						url: '/pages/xyyx/requirement-detail-info/requirement-detail-info?id=' + item.id + '&type=completed'
+					});
 				}
 			},
 			handleClickOrder(item) {

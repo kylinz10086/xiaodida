@@ -62,9 +62,28 @@ function clone(x) {
   return x === undefined ? undefined : JSON.parse(JSON.stringify(x))
 }
 
+function getPath(doc, path) {
+  const parts = String(path).split('.')
+  let cur = doc
+  for (const p of parts) {
+    if (cur === undefined || cur === null) return undefined
+    if (Array.isArray(cur)) {
+      const vals = cur.map((v) => (v === undefined || v === null ? undefined : v[p]))
+      cur = vals.filter((v) => v !== undefined)
+    } else {
+      cur = cur[p]
+    }
+  }
+  return cur
+}
+
 function matchValue(docVal, condVal) {
   if (condVal && typeof condVal === 'object' && !Array.isArray(condVal)) {
-    if ('__neq' in condVal) return docVal !== condVal.__neq
+    if ('__neq' in condVal) {
+      // Mongo 语义：数组字段上 $ne 的意思是「没有任何一个元素等于它」
+      if (Array.isArray(docVal)) return !docVal.includes(condVal.__neq)
+      return docVal !== condVal.__neq
+    }
     if ('__lte' in condVal) return Number(docVal) <= condVal.__lte
     if ('__lt' in condVal) return Number(docVal) < condVal.__lt
     if ('__gte' in condVal) return Number(docVal) >= condVal.__gte
@@ -90,7 +109,7 @@ function matches(doc, cond) {
   if (!cond || typeof cond !== 'object') return true
   if ('__and' in cond) return cond.__and.every((c) => matches(doc, c))
   if ('__or' in cond) return cond.__or.some((c) => matches(doc, c))
-  return Object.keys(cond).every((k) => matchValue(doc[k], cond[k]))
+  return Object.keys(cond).every((k) => matchValue(getPath(doc, k), cond[k]))
 }
 
 function applyPatch(doc, patch) {
@@ -100,6 +119,9 @@ function applyPatch(doc, patch) {
       // uniCloud 的 dbCmd.push：传数组等价于 $each（追加多个元素），传单值追加一个
       const add = Array.isArray(v.__push) ? v.__push : [v.__push]
       doc[k] = (Array.isArray(doc[k]) ? doc[k] : []).concat(add)
+    }
+    else if (v && typeof v === 'object' && '__remove' in v) {
+      delete doc[k]
     }
     else doc[k] = v
   }
@@ -199,6 +221,7 @@ const db = {
     in: (v) => ({ __in: v }),
     nin: (v) => ({ __nin: v }),
     exists: (v) => ({ __exists: v }),
+    remove: () => ({ __remove: true }),
     or: (...conds) => ({ __or: conds }),
     and: (...conds) => ({ __and: conds })
   }
@@ -622,6 +645,17 @@ async function main() {
   ok('产生 1 条退款流水', refundTx.length === 1 && refundTx[0].amount_cent === 850)
   codeIs('重复取消', await call(userObj, PUB, 'cancelTask', refundable.data.id, '再取消'), 400)
 
+  // 迟到支付：订单已取消后，用户又用旧的预支付单付了一笔。
+  // 旧逻辑会把订单改回 paid，钱卡在托管里永远退不出去；现在必须自动退回。
+  refunded.pending_pay_no = 'late-pay-test-001'
+  refunded.pending_pay_cent = 850
+  const latePay = await call(payObj, PUB, 'mockPaySuccess', refundable.data.id)
+  codeIs('迟到支付能记账（不报错）', latePay, 0)
+  const lateTask = tableRows(C.COLL.tasks).find((t) => t._id === refundable.data.id)
+  ok('迟到支付不会把取消单改回「已付」', lateTask.pay_status === 'refunded', lateTask.pay_status)
+  ok('迟到支付被自动退回（退款流水 +1）', tableRows(C.COLL.transactions).filter((x) => x.task_id === refundable.data.id && x.type === 'refund').length === 2)
+  ok('迟到支付不留在待退款标记', lateTask.late_pay_need_refund !== true)
+
   const cancelAfterGrab = await call(userObj, PUB, 'publishTask', { ...base, title: '接单后取消测试单' })
   await call(payObj, PUB, 'mockPaySuccess', cancelAfterGrab.data.id)
   await call(riderObj, RIDER1, 'grabTask', cancelAfterGrab.data.id)
@@ -678,12 +712,49 @@ async function main() {
   tableRows(C.COLL.nonces).push({ _id: 'n_old', key: 'old_nonce', uid: 'x', expire_time: Date.now() - 1000 })
   const cronResult = await cronObj.main()
   ok('定时任务执行成功', cronResult.ok === true)
+  let cronBlocked = false
+  try {
+    await cronObj.main({ clientInfo: { PLATFORM: 'mp-weixin' } })
+  } catch (e) {
+    cronBlocked = true
+  }
+  ok('客户端直接调用定时任务被拒', cronBlocked)
   ok('过期送达单被自动结算', tableRows(C.COLL.tasks).find((t) => t._id === autoTask.data.id).status === 3)
   ok('清理了过期 nonce', cronResult.nonces_removed >= 1)
 
   const walletAfterCron = tableRows(C.COLL.wallets).find((w) => w._id === RIDER1)
   // 1702 + 920（10 元单扣 8%）
   ok('自动结算骑手 +9.2 元', walletAfterCron.balance_cent === 1702 + 920, String(walletAfterCron.balance_cent))
+
+  /* ---------------- 9b. 注销申请：撤回 / 到期自动匿名化 ---------------- */
+  section('9b. 注销申请闭环')
+
+  const DEL_UID = 'del-user-1'
+  tableRows('uni-id-users').push({ _id: DEL_UID, mobile: '13900000001', wx_openid: { mp: 'o_del' }, status: 0 })
+  await call(userObj, DEL_UID, 'getProfile')
+  const delReq = await call(userObj, DEL_UID, 'submitFeedback', {
+    type: 'delete_account',
+    content: '测试注销申请',
+    ...testMeta()
+  })
+  codeIs('提交注销申请', delReq, 0)
+  let delProfile = tableRows(C.COLL.users).find((u) => u._id === DEL_UID)
+  ok('注销申请进入 pending', delProfile.deletion_status === 'pending')
+  codeIs('冷静期内撤回', await call(userObj, DEL_UID, 'cancelDeletion'), 0)
+  delProfile = tableRows(C.COLL.users).find((u) => u._id === DEL_UID)
+  ok('撤回后清掉 pending', delProfile.deletion_status === '' && !delProfile.deletion_requested_at)
+
+  // 再次申请，并把申请时间往前拨 16 天 → cron 应当自动处理
+  await call(userObj, DEL_UID, 'submitFeedback', { type: 'delete_account', content: '测试到期注销', ...testMeta() })
+  delProfile = tableRows(C.COLL.users).find((u) => u._id === DEL_UID)
+  delProfile.deletion_requested_at = Date.now() - 16 * 86400000
+  await cronObj.main()
+  delProfile = tableRows(C.COLL.users).find((u) => u._id === DEL_UID)
+  ok('到期后匿名化昵称', delProfile.nickname === '已注销用户', delProfile.nickname)
+  ok('到期后清空手机号', delProfile.mobile === '')
+  const delUni = tableRows('uni-id-users').find((u) => u._id === DEL_UID)
+  ok('uni-id 账号置为已注销', delUni.status === 4, String(delUni.status))
+  ok('uni-id 手机号/openid 被移除', delUni.mobile === undefined && delUni.wx_openid === undefined)
 
   /* ---------------- 10. 我的订单/任务聚合 ---------------- */
   section('10. 我的订单 / 我的任务聚合')

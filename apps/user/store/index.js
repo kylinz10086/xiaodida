@@ -1,6 +1,7 @@
 import Vue from 'vue'
 import Vuex from 'vuex'
 import { AGREEMENT_VERSION } from '@/common/agreement.js'
+import { handleAuthError, clearAccountStorage } from '@/common/session.js'
 
 Vue.use(Vuex)
 
@@ -83,8 +84,14 @@ function mapTask(t) {
     money: t.amount,
     typeText: t.type_text,
     statusText: t.status_text || STATUS_TEXT[t.status] || '',
+    itemType: t.item_type,
+    itemWeight: t.item_weight,
     itemSize: t.item_size,
     timeOption: t.time_option,
+    deadline: t.time_option,
+    phoneNumber: t.mobile,
+    wechatId: t.wechat_id,
+    publisherName: t.publisher_nickname,
     timeText: formatTime(t.create_time),
     riderName: t.rider ? t.rider.nickname : '',
     time: t.create_time,
@@ -168,8 +175,16 @@ const store = new Vuex.Store({
     SET_HALL(state, list) {
       state.hall = list
     },
+    APPEND_HALL(state, list) {
+      const seen = new Set((state.hall || []).map((t) => t._id))
+      state.hall = (state.hall || []).concat((list || []).filter((t) => !seen.has(t._id)))
+    },
     SET_MY_TASKS(state, list) {
       state.myTasks = list
+    },
+    APPEND_MY_TASKS(state, list) {
+      const seen = new Set((state.myTasks || []).map((t) => t._id))
+      state.myTasks = (state.myTasks || []).concat((list || []).filter((t) => !seen.has(t._id)))
     },
     SET_PROFILE(state, p) {
       state.profile = p || {}
@@ -202,17 +217,20 @@ const store = new Vuex.Store({
       commit('SET_PROFILE', {})
       commit('SET_MY_TASKS', [])
       commit('SET_HALL', [])
+      commit('rider/SET_PROFILE', {})
+      commit('rider/SET_HALL', [])
+      commit('rider/SET_JOBS', [])
+      commit('rider/SET_WALLET', {})
       commit('$uStore', { name: 'vuex_user', value: {} })
       commit('$uStore', { name: 'vuex_token', value: '' })
-      uni.removeStorageSync('userInfo')
-      uni.removeStorageSync('token')
-      uni.removeStorageSync('uniIdToken')
+      // 地址、搜索历史、协议同意记录都跟账号绑定，换号必须一起清
+      clearAccountStorage()
     },
 
     /* ---------- 资料 ---------- */
     async fetchProfile({ commit }) {
       const res = await api().getProfile()
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       commit('SET_PROFILE', res.data)
       uni.setStorageSync('userInfo', res.data)
       return res.data
@@ -220,7 +238,7 @@ const store = new Vuex.Store({
 
     async updateProfile({ dispatch }, data) {
       const res = await api().updateProfile(withMeta(data))
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       await dispatch('fetchProfile')
       return res
     },
@@ -233,14 +251,16 @@ const store = new Vuex.Store({
     /* ---------- 大厅 ---------- */
     async fetchHall({ commit }, params = {}) {
       const res = await api().listHall(params)
-      if (res.code !== 0) throw new Error(res.msg)
-      commit('SET_HALL', (res.data.list || []).map(mapTask))
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
+      const list = (res.data.list || []).map(mapTask)
+      if (params.append) commit('APPEND_HALL', list)
+      else commit('SET_HALL', list)
       return res.data
     },
 
     async fetchDetail({ commit }, taskId) {
       const res = await api().getTaskDetail(taskId)
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       const mapped = mapTask(res.data)
       commit('SET_DETAIL', mapped)
       return mapped
@@ -249,7 +269,7 @@ const store = new Vuex.Store({
     /* ---------- 下单与支付 ---------- */
     async publishTask(_, data) {
       const res = await api().publishTask(withMeta(data))
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       return res.data
     },
 
@@ -262,7 +282,7 @@ const store = new Vuex.Store({
      */
     async updateTask({ dispatch }, data) {
       const res = await api().updateTask(withMeta(data))
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       const info = res.data || {}
       // 服务端已经在同一次请求里提交了微信退款；只有它没退成功（状态还是 processing/failed）
       // 才由客户端补一刀，再失败就交给定时任务
@@ -343,7 +363,7 @@ const store = new Vuex.Store({
      */
     async createPayment({ commit }, taskId) {
       const res = await payApi().createJsapiOrder({ taskId, ...requestMeta() })
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       commit('SET_PAY_MODE', res.data.mode)
       return res.data
     },
@@ -370,21 +390,23 @@ const store = new Vuex.Store({
     /** 开发环境模拟支付（服务端在配置了真实支付时会拒绝） */
     async mockPay(_, taskId) {
       const res = await payApi().mockPaySuccess(taskId, requestMeta())
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       return res
     },
 
     /* ---------- 订单操作 ---------- */
     async fetchMyTasks({ commit }, params = {}) {
       const res = await api().listMyTasks(params)
-      if (res.code !== 0) throw new Error(res.msg)
-      commit('SET_MY_TASKS', (res.data.list || []).map(mapTask))
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
+      const list = (res.data.list || []).map(mapTask)
+      if (params.append) commit('APPEND_MY_TASKS', list)
+      else commit('SET_MY_TASKS', list)
       return res.data
     },
 
     async cancelTask({ dispatch }, { taskId, reason }) {
       const res = await api().cancelTask(taskId, reason, requestMeta())
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       // 服务端已经提交过微信退款；没成功才由客户端再推一次（失败由定时任务兜底）
       if (res.data && res.data.refundId && res.data.refundStatus !== 'success') {
         await dispatch('submitRefund', res.data.refundId)
@@ -394,51 +416,59 @@ const store = new Vuex.Store({
 
     async cancelUnpaidTasks(_ctx) {
       const res = await api().cancelUnpaidTasks(requestMeta())
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       return res
     },
 
     async confirmReceipt(_, taskId) {
       const res = await api().confirmReceipt(taskId, requestMeta())
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       return res
     },
 
     async submitReview(_, data) {
       const res = await api().submitReview(withMeta(data))
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       return res
     },
 
     async listReviews(_, params = {}) {
       const res = await api().listReviews(params)
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       return res.data || { list: [], total: 0 }
     },
 
     /** 反馈 / 注销申请，都落到 xyyx-feedback */
     async submitFeedback(_, data) {
       const res = await api().submitFeedback(withMeta(data))
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
+      return res
+    },
+
+    /** 撤回注销申请（15 天冷静期内） */
+    async cancelDeletion({ dispatch }) {
+      const res = await api().cancelDeletion()
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
+      await dispatch('fetchProfile')
       return res
     },
 
     /* ---------- 订单内聊天 ---------- */
     async listChats() {
       const res = await api().listChats()
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       return (res.data && res.data.list) || []
     },
 
     async chatUnread(_, taskId) {
       const res = await api().chatUnread(taskId)
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       return (res.data && res.data.unread) || 0
     },
 
     async acceptAgreement({ state }) {
       const res = await api().acceptAgreement({ version: state.agreementVersion, ...requestMeta() })
-      if (res.code !== 0) throw new Error(res.msg)
+      if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
       return res
     },
 

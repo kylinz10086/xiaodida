@@ -49,6 +49,8 @@
 </style>
 
 <script>
+	import { ensurePrivacy, classifyPickError, pickErrorText, guideImageAuth } from '@/common/choose-image.js'
+
 	export default {
 		name: 'htz-image-upload',
 		props: {
@@ -265,8 +267,10 @@
 					}
 				});
 			},
-			imgAdd() {
-				console.log('imgAdd')
+			async imgAdd() {
+				// 发布页不能绕过隐私兜底：没同意过隐私授权/拒绝过相册的账号，
+				// chooseImage 会直接 fail，以前这里 fail 是空的 → 点了完全没反应。
+				await ensurePrivacy()
 				let nowNum = Math.abs(this.uploadLists.length - this.max);
 				let thisNum = (this.chooseNum > nowNum ? nowNum : this.chooseNum) //可选数量
 				console.log('nowNum', nowNum)
@@ -312,6 +316,12 @@
 						// 		this.imgUpload(res.tempFilePaths);
 						// 	}
 						// }
+					},
+					fail: (e) => {
+						const reason = classifyPickError((e && e.errMsg) || '')
+						if (reason === 'cancel') return
+						uni.showToast({ title: pickErrorText(reason), icon: 'none', duration: 3000 })
+						guideImageAuth(reason)
 					}
 				});
 				// #endif

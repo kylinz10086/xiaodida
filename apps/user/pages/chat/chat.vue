@@ -92,6 +92,7 @@
 
 	import { uploadImage, thumbDataUri, resolveImageSrc, prefetchImages } from '@/common/image.js'
 	import { chooseOneImage, handlePickFailure } from '@/common/choose-image.js'
+	import { handleAuthError } from '@/common/session.js'
 
 	function pad(n) {
 		return n < 10 ? '0' + n : '' + n
@@ -202,7 +203,7 @@
 					if (this.peerId) {
 						try {
 							const res = await this.api().getChatThread(this.peerId)
-							if (res.code !== 0) throw new Error(res.msg || '合并会话加载失败')
+							if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg || '合并会话加载失败') }
 							d = res.data || {}
 						} catch (e) {
 							// 合并会话出错就退回「按订单」：聊天能不能用比合并更重要
@@ -215,7 +216,7 @@
 						}
 					} else {
 						const res = await this.api().getChat(this.taskId)
-						if (res.code !== 0) throw new Error(res.msg || '加载失败')
+						if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg || '加载失败') }
 						d = res.data || {}
 					}
 					this.me = d.me || ''

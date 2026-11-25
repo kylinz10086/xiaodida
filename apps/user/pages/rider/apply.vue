@@ -95,6 +95,9 @@
 				<text class="reject-reason">{{ profile.rider_reject_reason || '可修改资料后重新提交' }}</text>
 			</view>
 		</view>
+
+		<!-- 版本号写在页面上：反馈「还是不行」时，先看这是不是最新那一个包 -->
+		<text class="ver-line">{{ appVersion }}</text>
 	</view>
 </template>
 
@@ -130,6 +133,9 @@
 			...mapGetters('rider', ['riderStatus', 'profile']),
 			student() {
 				return parseStudentNo(this.form.student_no)
+			},
+			appVersion() {
+				return versionText()
 			}
 		},
 		onLoad(q) {
@@ -194,8 +200,9 @@
 					// 用户自己取消：不打扰，也不留红字
 					if (picked.reason === 'cancel') return
 					this.proofError = picked.message
-					// 带上版本号：反馈问题的人截一张图，就能看出「跑的是不是最新包、报的哪一条」
-					this.proofDetail = picked.errMsg ? 'v' + APP_VERSION + ' · ' + picked.errMsg : ''
+					// 带上版本号和「微信是否要求授权」：截图一看就知道是哪个包、卡在哪一环
+					const authNote = picked.privacy && picked.privacy.need ? '微信要求授权' : '微信未要求授权'
+					this.proofDetail = picked.errMsg ? 'v' + APP_VERSION + ' · ' + authNote + ' · ' + picked.errMsg : ''
 					handlePickFailure(picked)
 					return
 				}
@@ -452,4 +459,13 @@
 	.reject { margin-top: 22rpx; background: #ffecec; border-radius: 14rpx; padding: 16rpx 20rpx; }
 	.reject-title { font-size: 25rpx; color: #c62828; font-weight: 600; }
 	.reject-reason { display: block; margin-top: 6rpx; font-size: 23rpx; color: #c62828; }
+
+	/* 版本号：只在排查用，做得很轻 */
+	.ver-line {
+		display: block;
+		margin-top: 24rpx;
+		text-align: center;
+		font-size: 20rpx;
+		color: #c7c7cc;
+	}
 </style>

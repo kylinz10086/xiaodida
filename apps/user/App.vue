@@ -1,4 +1,6 @@
 <script>
+	import { refreshLoginToken, handleAuthError } from '@/common/session.js'
+
 	export default {
 		onLaunch() {
 			this.initLogin();
@@ -11,6 +13,15 @@
 				if (token && userInfo) {
 					this.$store.dispatch('setUserData', userInfo);
 					this.$store.dispatch('setUserToken', token);
+				}
+
+				// token 7 天过期：启动时续一次；明确失效就清登录态并给一次重新登录引导
+				if (token) {
+					const ok = await refreshLoginToken()
+					if (!ok && !uni.getStorageSync('uniIdToken')) {
+						this.$store.dispatch('logout')
+						handleAuthError({ code: 401 })
+					}
 				}
 			}
 		}

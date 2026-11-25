@@ -34,6 +34,7 @@
 
 <script>
 	import { errText } from '@/common/rider-util.js'
+	import { handleAuthError } from '@/common/session.js'
 
 	function pad(n) {
 		return n < 10 ? '0' + n : '' + n
@@ -73,7 +74,7 @@
 				this.loading = true
 				try {
 					const res = await this.api().listChats()
-					if (res.code !== 0) throw new Error(res.msg)
+					if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
 					// rowKey 只给 wx:key 用：小程序不认 index，也不认 || 表达式，
 					// 统一在这里算好，模板里就一个普通字段。
 					this.conversations = ((res.data && res.data.list) || []).map((c, i) => ({

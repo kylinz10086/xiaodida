@@ -1,6 +1,7 @@
 # 测试套件状态（原「已知失败清单」）
 
-> **2026-11-17 更新：`tools/scripts/test-cloud-objects.cjs` 现在 214 项断言，全部通过。**
+> **2026-11-25 更新：`tools/scripts/test-cloud-objects.cjs` 现在 228 项断言，全部通过。**
+> 1.3.0 新增覆盖：迟到支付自动退款、注销申请/撤回/到期匿名化、客户端调用定时任务被拒。
 >
 > 之前那 18~19 条长期红灯，不是线上故障，而是**套件停在 v1.10 的规则上**：
 > 佣金 10% → 8%、提现从 `xyyx-rider` 迁到 `xyyx-pay`、送达即结算、重复确认改幂等。
@@ -52,7 +53,7 @@
 
 ```powershell
 cd F:\xiaodida
-node tools/scripts/test-cloud-objects.cjs      # 期望最后一行：✓ 全部 214 项断言通过
+node tools/scripts/test-cloud-objects.cjs      # 期望最后一行：✓ 全部 228 项断言通过
 ```
 
 退出码 0 = 全过。以后**任何一条红都当成真问题**，不要再当噪音忽略 ——

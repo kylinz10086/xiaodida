@@ -259,6 +259,7 @@
 				showDeleteModal: false,
 				optionPageType: 'release',
 				editTaskId: null,
+				editTaskMissing: false,
 				currentType: 1,
 				typeList: ['快递代取', '代带餐食', '其他'],
 				taskTitle: '',
@@ -400,12 +401,28 @@
 				}
 				if (!this.phoneNumber && this.accountMobile) this.phoneNumber = this.accountMobile;
 			},
-			loadTaskData() {
+			async loadTaskData() {
 				const taskId = uni.getStorageSync('currentEditTaskId');
-				if (taskId) {
-					const task = this.getMyTasks.find(t => t._id === taskId || t.id === taskId);
-					if (task) {
-						this.editTaskId = taskId;
+				if (!taskId) {
+					this.editTaskMissing = true;
+					return;
+				}
+				let task = this.getMyTasks.find(t => t._id === taskId || t.id === taskId);
+				if (!task) {
+					// 本地列表可能还没加载/只加载了一页：直接向服务端要这一单
+					try {
+						task = await this.$store.dispatch('fetchDetail', taskId);
+					} catch (e) {}
+				}
+				if (!task) {
+					// 拿不到原订单：绝不能退化成「再发布一单」
+					this.editTaskMissing = true;
+					uni.showToast({ title: '订单不存在或已删除，请返回重试', icon: 'none' });
+					return;
+				}
+				this.editTaskId = taskId;
+				uni.removeStorageSync('currentEditTaskId');
+				{
 						this.currentType = task.type || 1;
 						this.taskTitle = task.title || '';
 						this.requirementDetail = task.description || '';
@@ -453,8 +470,6 @@
 							});
 						});
 					}
-					uni.removeStorageSync('currentEditTaskId');
-				}
 			},
 			switchType: function(num) {
 				this.currentType = num;
@@ -595,6 +610,14 @@
 				});
 			},
 			releaseReq: async function() {
+				// 编辑入口但拿不到原订单：宁可报错，也绝不能当成「发布新单」再收一次钱
+				if (this.optionPageType === 'edit' && !this.editTaskId) {
+					uni.showToast({
+						title: this.editTaskMissing ? '原订单不存在，请返回重试' : '正在读取订单，请稍候',
+						icon: 'none'
+					});
+					return;
+				}
 				if (!this.validateForm()) return;
 				if (this.submitting) return;
 				

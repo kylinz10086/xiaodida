@@ -115,7 +115,7 @@ async function retryRefunds() {
 async function repairOrphanRefunds() {
   const res = await C.db
     .collection(C.COLL.tasks)
-    .where({ refund_status: 'processing', refund_cent: C.dbCmd.gt(0) })
+    .where({ refund_status: C.dbCmd.in(['processing', 'repairing']), refund_cent: C.dbCmd.gt(0) })
     .limit(10)
     .get()
 
@@ -169,7 +169,35 @@ async function cleanImages() {
   }
 }
 
-exports.main = async () => {
+/**
+ * 只允许「定时触发器」或「控制台手动调用」执行。
+ *
+ * 云函数没有函数级 ACL，客户端可以直接 uniCloud.callFunction({name:'xyyx-cron'})。
+ * 这个函数里有结算、退款重试、补建退款、删图，绝不能被普通用户当接口刷。
+ * 客户端调用一定带 clientInfo / uniIdToken；定时触发器两者都没有。
+ */
+function assertTrustedInvoker(event) {
+  const e = event || {}
+  const fromClient = Boolean(e.clientInfo || e.uniIdToken || e.source === 'client')
+  if (fromClient) {
+    const err = new Error('forbidden')
+    err.code = 403
+    throw err
+  }
+}
+
+/** 处理到期（15 天）的注销申请：匿名化资料 + 关闭登录账号 */
+async function processDeletions() {
+  try {
+    return await C.processPendingDeletions(10)
+  } catch (e) {
+    console.error('[xyyx-cron] 处理注销申请失败:', e && e.message)
+    return { scanned: 0, done: [], skipped: [] }
+  }
+}
+
+exports.main = async (event = {}) => {
+  assertTrustedInvoker(event)
   const started = Date.now()
   // 定时任务不走云对象的 guard，这里自己刷一次配置
   await C.loadSettings()
@@ -215,6 +243,8 @@ exports.main = async () => {
     console.error('[xyyx-cron] 清理图片缓存失败:', e && e.message)
   }
 
+  const deletion = await processDeletions()
+
   const summary = {
     ok: !confirmError && !refundError,
     scan: confirmResult ? confirmResult.scanned : 0,
@@ -228,6 +258,9 @@ exports.main = async () => {
     withdraw_checked: wdResult.scanned || 0,
     withdraw_updated: wdResult.updated || 0,
     images_removed: imagesRemoved,
+    deletion_scanned: deletion.scanned || 0,
+    deletion_done: (deletion.done || []).length,
+    deletion_skipped: (deletion.skipped || []).length,
     cost_ms: Date.now() - started
   }
   console.log('[xyyx-cron]', JSON.stringify(summary))

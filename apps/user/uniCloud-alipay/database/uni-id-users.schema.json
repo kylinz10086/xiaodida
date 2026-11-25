@@ -1,7 +1,7 @@
 {
 	"bsonType": "object",
 	"permission": {
-		"read": true,
+		"read": "doc._id == auth.uid || 'READ_UNI_ID_USERS' in auth.permission",
 		"create": "'CREATE_UNI_ID_USERS' in auth.permission",
 		"update": "doc._id == auth.uid || 'UPDATE_UNI_ID_USERS' in auth.permission",
 		"delete": "'DELETE_UNI_ID_USERS' in auth.permission"
@@ -217,7 +217,11 @@
 			"bsonType": "password",
 			"description": "密码，加密存储",
 			"title": "密码",
-			"trim": "both"
+			"trim": "both",
+			"permission": {
+				"read": false,
+				"write": "'CREATE_UNI_ID_USERS' in auth.permission || 'UPDATE_UNI_ID_USERS' in auth.permission"
+			}
 		},
 		"password_secret_version": {
 			"bsonType": "int",

@@ -1,0 +1,12 @@
+{
+  "indexes": [
+    {
+      "IndexName": "out_trade_no_unique",
+      "MgoKeySchema": { "MgoIndexKeys": [{ "Name": "out_trade_no", "Direction": "1" }], "MgoIsUnique": true }
+    },
+    {
+      "IndexName": "task_id",
+      "MgoKeySchema": { "MgoIndexKeys": [{ "Name": "task_id", "Direction": "1" }], "MgoIsUnique": false }
+    }
+  ]
+}

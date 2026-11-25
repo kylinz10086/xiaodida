@@ -899,7 +899,10 @@ function myProfile(profile) {
     rating_count: profile.rating_count || 0,
     published_count: profile.published_count || 0,
     accepted_count: profile.accepted_count || 0,
-    total_income_cent: profile.total_income_cent || 0
+    total_income_cent: profile.total_income_cent || 0,
+    // 注销申请状态：前端要能显示「处理中」并给一个撤回入口
+    deletion_pending: profile.deletion_status === 'pending',
+    deletion_requested_at: Number(profile.deletion_requested_at) || 0
   }
 }
 
@@ -1116,7 +1119,13 @@ function allocateRefund(task, amountCent) {
 
 /** 按 sign(+1/-1) 增减「这笔支付已退多少」 */
 async function applyPaymentRefunded(taskId, task, parts, sign) {
-  const list = paymentsOf(task).map((p) => ({ ...p }))
+  // 退款提交要调微信（秒级），这期间可能有补差价支付并发写入 payments。
+  // 用调用方传进来的旧快照整表覆盖会把那笔补款抹掉，所以这里重新读一次最新订单。
+  let latest = task
+  try {
+    latest = await getTask(taskId)
+  } catch (e) {}
+  const list = paymentsOf(latest).map((p) => ({ ...p }))
   if (!list.length) return
   for (const part of parts || []) {
     const p = list[part.index]
@@ -1297,6 +1306,15 @@ async function beginRefund({ task, amountCent, reason, source = 'cancel', operat
  * 这里把假账清掉（含每笔支付的已退额度），再按实付金额重新登记并退款。
  */
 async function repairOrphanRefund(task, reason) {
+  // 并发保护：cron 和客户端可能同时发现「没有退款单」，两边都补建就会退两次。
+  // 先用 refund_status 当前值做一次 CAS，只有抢到的那个请求能继续。
+  const expected = task.refund_status === undefined ? '' : task.refund_status
+  const claim = await db
+    .collection(COLL.tasks)
+    .where({ _id: task._id, refund_status: expected })
+    .update({ refund_status: 'repairing', update_time: Date.now() })
+  if (!claim.updated) throw new BizError(409, '这笔退款正在处理中，请稍后再试')
+
   const reset = paymentsOf(task).map((p) => ({ ...p, refunded: 0 }))
   await db.collection(COLL.tasks).doc(task._id).update({
     refund_cent: 0,
@@ -1310,21 +1328,34 @@ async function repairOrphanRefund(task, reason) {
 
   const fresh = await getTask(task._id)
   const amount = paidCentOf(fresh)
-  assert(amount > 0, 400, '这个订单没有可退的实付金额')
+  if (!(amount > 0)) {
+    await db.collection(COLL.tasks).doc(task._id).update({ refund_status: 'failed', update_time: Date.now() })
+    throw new BizError(400, '这个订单没有可退的实付金额')
+  }
 
-  return beginRefund({
-    task: fresh,
-    amountCent: amount,
-    reason: reason || '退款单丢失，自动补建',
-    source: 'repair',
-    operator: 'auto'
-  })
+  try {
+    return await beginRefund({
+      task: fresh,
+      amountCent: amount,
+      reason: reason || '退款单丢失，自动补建',
+      source: 'repair',
+      operator: 'auto'
+    })
+  } catch (e) {
+    // 补建失败不能把订单留在 repairing（前端会一直转圈）
+    await db.collection(COLL.tasks).doc(task._id).update({
+      refund_status: 'failed',
+      refund_fail_reason: String((e && e.message) || '退款补建失败').slice(0, 120),
+      update_time: Date.now()
+    }).catch(() => {})
+    throw e
+  }
 }
 
 /** 订单是否处于「本该有一笔退款」的状态（用它决定能不能自愈补建） */
 function looksRefunding(task) {
   if (!task) return false
-  if (task.refund_status === 'processing' || task.refund_status === 'failed') return true
+  if (task.refund_status === 'processing' || task.refund_status === 'repairing' || task.refund_status === 'failed') return true
   if (task.pay_status === 'refunding') return true
   return task.status === STATUS.CANCELLED && Number(task.refund_cent) > 0
 }
@@ -1391,6 +1422,27 @@ async function finishRefund({ refundId, status, failReason, parts }) {
     ])
   }
 
+  // 之前失败时已经把「失败那几笔」的额度还回去了；重试成功后必须按原样补回来，
+  // 否则订单的 refund_cent / payments[].refunded 会少算，后续可退额度是错的。
+  let reapply = null
+  if (status === 'success' && refund.rolled_back && task) {
+    const back = (refund.parts || []).filter((p) => p && p.status !== 'success')
+    const backCent = back.reduce((s, p) => s + (Number(p.cent) || 0), 0)
+    const backNet = back.reduce((s, p) => s + (Number(p.net != null ? p.net : p.cent) || 0), 0)
+    if (backCent > 0) {
+      reapply = { parts: back, cent: backCent, net: backNet, fee: Math.max(0, backCent - backNet) }
+      await Promise.all([
+        applyPaymentRefunded(task._id, task, back, 1),
+        db.collection(COLL.tasks).doc(task._id).update({
+          refund_cent: dbCmd.inc(backCent),
+          refund_net_cent: dbCmd.inc(backNet),
+          refund_fee_cent: dbCmd.inc(reapply.fee),
+          update_time: now
+        })
+      ])
+    }
+  }
+
   await db.collection(COLL.refunds).doc(refundId).update({
     status,
     parts: parts || (refund.parts || []).map((p) => ({
@@ -1399,6 +1451,7 @@ async function finishRefund({ refundId, status, failReason, parts }) {
     })),
     fail_reason: status === 'failed' ? String(failReason || '').slice(0, 200) : '',
     finish_time: status === 'success' ? now : 0,
+    ...(reapply ? { rolled_back: false } : {}),
     update_time: now
   })
 
@@ -1416,6 +1469,9 @@ async function finishRefund({ refundId, status, failReason, parts }) {
   // （否则它还满足 pay_status='paid' 的条件，会重新出现在抢单大厅里）
   if (status === 'success' && fully) {
     patch.pay_status = 'refunded'
+  } else if (status === 'success' && task.status === STATUS.DONE) {
+    // 已完成订单收到的迟到/重复支付只是额外退款，不该把订单标成「退款中」
+    patch.pay_status = 'paid'
   }
   await db.collection(COLL.tasks).doc(task._id).update(patch)
   return { ...refund, status }
@@ -1440,15 +1496,21 @@ async function failRefund({ refundId, parts, failReason }) {
   const failedFee = Math.max(0, failedCent - failedNet)
   const now = Date.now()
 
+  // 幂等：cron 对失败退款最多重试 3 次，每次失败都会再进这里。
+  // 只有「第一次从非 failed 变成 failed」才允许回滚额度，否则 refund_cent 会被扣成负数。
+  const alreadyRolledBack = refund.status === 'failed' || refund.rolled_back === true
+
   await db.collection(COLL.refunds).doc(refundId).update({
     status: 'failed',
     parts: list,
     fail_reason: String(failReason || '').slice(0, 200),
     retry_count: Number(refund.retry_count || 0) + 1,
+    // 记下「这笔额度已经还回去了」，重试成功时要按这个标记补回来
+    ...(alreadyRolledBack ? {} : { rolled_back: true }),
     update_time: now
   })
 
-  if (task && failedCent > 0) {
+  if (task && failedCent > 0 && !alreadyRolledBack) {
     await applyPaymentRefunded(task._id, task, failed, -1)
     const patch = {
       refund_cent: dbCmd.inc(-failedCent),
@@ -2380,7 +2442,10 @@ const AUDIT_ACTION = {
   ADMIN_REVOKE: 'admin.revoke',
   ADMIN_UPDATE: 'admin.update',
   CONTACT_REVEAL: 'contact.reveal',
-  FEEDBACK_MARK: 'feedback.mark'
+  FEEDBACK_MARK: 'feedback.mark',
+  USER_DELETE_REQUEST: 'user.delete.request',
+  USER_DELETE_CANCEL: 'user.delete.cancel',
+  USER_DELETE_DONE: 'user.delete.done'
 }
 
 /**
@@ -2959,6 +3024,100 @@ async function setAdminNickname(uid, nickname) {
   return { uid: id, nickname: name }
 }
 
+/** 注销申请的冷静期：与隐私政策承诺的 15 个工作日对齐（这里按自然日算，略宽松） */
+const DELETION_GRACE_MS = 15 * 86400000
+
+/**
+ * 处理到期的注销申请：匿名化资料并关闭登录账号。
+ *
+ * 为什么不是「提交就删」：
+ *   - 用户可能还有在途订单/未提现余额，直接删会把骑手和平台的钱卡住；
+ *   - 留 15 天冷静期，期间可以撤回；到期后由定时任务统一处理，不依赖人工。
+ *
+ * 保留订单/流水/协议留痕（法律要求），只清个人信息。
+ */
+async function processPendingDeletions(limit = 10) {
+  const now = Date.now()
+  const result = { scanned: 0, done: [], skipped: [] }
+  let list = []
+  try {
+    const res = await db
+      .collection(COLL.users)
+      .where({
+        deletion_status: 'pending',
+        deletion_requested_at: dbCmd.lte(now - DELETION_GRACE_MS)
+      })
+      .orderBy('deletion_requested_at', 'asc')
+      .limit(limit)
+      .get()
+    list = res.data || []
+  } catch (e) {
+    return result
+  }
+  result.scanned = list.length
+
+  for (const profile of list) {
+    const uid = profile._id
+    try {
+      // 还有进行中的单 / 没提完的钱：先不删，留在队列里等下一轮
+      const [asPublisher, asRunner, walletRes] = await Promise.all([
+        db.collection(COLL.tasks).where({ status: STATUS.ONGOING, publisher_id: uid }).count(),
+        db.collection(COLL.tasks).where({ status: STATUS.ONGOING, runner_id: uid }).count(),
+        db.collection(COLL.wallets).doc(uid).get()
+      ])
+      const wallet = (walletRes.data && walletRes.data[0]) || {}
+      if (asPublisher.total > 0 || asRunner.total > 0) {
+        result.skipped.push({ uid, reason: 'has_ongoing_task' })
+        continue
+      }
+      if (Number(wallet.balance_cent) > 0 || Number(wallet.frozen_cent) > 0) {
+        result.skipped.push({ uid, reason: 'wallet_not_empty' })
+        continue
+      }
+
+      // 1) 业务资料匿名化（订单仍指向这个 uid，但看不到个人身份）
+      await db.collection(COLL.users).doc(uid).update({
+        nickname: '已注销用户',
+        avatar: '',
+        avatar_hd: '',
+        mobile: '',
+        real_name: '',
+        student_no: '',
+        student_info: {},
+        student_proof: '',
+        student_proof_thumb: '',
+        wechat_id: '',
+        deletion_status: 'done',
+        deletion_done_at: now,
+        update_time: now
+      })
+
+      // 2) 关闭登录账号：status=4（uni-id 的「已注销」），并清掉 token/手机号/openid。
+      //    手机号/openid 用 remove 而不是空串，避免和别的注销账号撞唯一索引。
+      const uniPatch = {
+        status: 4,
+        nickname: '已注销用户',
+        avatar: '',
+        token: [],
+        mobile: dbCmd.remove(),
+        wx_openid: dbCmd.remove(),
+        update_time: now
+      }
+      await db.collection('uni-id-users').doc(uid).update(uniPatch)
+
+      await audit(AUDIT_ACTION.USER_DELETE_DONE, { uid, role: 'system' }, {
+        targetType: 'user',
+        targetId: uid,
+        detail: { requested_at: profile.deletion_requested_at, done_at: now }
+      })
+      result.done.push(uid)
+    } catch (e) {
+      result.skipped.push({ uid, reason: (e && e.message) || 'error' })
+    }
+  }
+  return result
+}
+
 module.exports = {
   db,
   dbCmd,
@@ -3009,6 +3168,7 @@ module.exports = {
   riderPublic,
   myProfile,
   ensureWallet,
+  processPendingDeletions,
   txDoc,
   settleTask,
   refundTask,

@@ -337,7 +337,9 @@
 		},
 		onLoad(option) {
 			this.optionPageType = option.type || 'completed';
-			this.taskId = uni.getStorageSync('currentViewTaskId');
+			// 三处入口统一：搜索页/分享卡片带 ?id=，订单列表用 storage。
+			// 以前只认 storage，搜索点进来就是空白页（标题空、¥0、没有按钮）。
+			this.taskId = option.id || option.taskId || uni.getStorageSync('currentViewTaskId');
 			if (this.taskId) uni.removeStorageSync('currentViewTaskId');
 		},
 		onShow() {
@@ -348,8 +350,15 @@
 						this.resolveImages();
 						this.loadReviews();
 					})
-					.catch(() => {});
+					.catch((e) => {
+						// 订单被清理/删掉时不要再显示一个空壳页面
+						if (e && /不存在/.test(e.message || '')) {
+							uni.showToast({ title: '订单不存在或已删除', icon: 'none' });
+						}
+					});
 				this.loadChatUnread();
+			} else {
+				uni.showToast({ title: '订单参数缺失，请返回重试', icon: 'none' });
 			}
 		},
 		methods: {

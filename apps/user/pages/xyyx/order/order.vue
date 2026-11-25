@@ -152,7 +152,10 @@
 				this.currentRole = filter
 				uni.removeStorageSync('myOrdersFilter')
 			}
-			this.loadOrders()
+			this.loadOrders(true)
+		},
+		onReachBottom() {
+			this.loadMore()
 		},
 		methods: {
 			...mapActions(['fetchMyTasks', 'cancelUnpaidTasks']),
@@ -162,15 +165,27 @@
 				const p = (n) => String(n).padStart(2, '0')
 				return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}`
 			},
-			async loadOrders() {
-				this.loading = true
+			async loadOrders(reset = true) {
+				if (reset) {
+					this.page = 1
+					this.hasMore = true
+					this.loading = true
+				}
 				try {
-					await this.fetchMyTasks()
+					const data = await this.fetchMyTasks({ page: this.page, pageSize: 20, append: !reset })
+					this.hasMore = !!data.hasMore
 				} catch (e) {
 					console.error('加载订单失败：', errText(e, '加载失败'))
 				} finally {
 					this.loading = false
 				}
+			},
+			async loadMore() {
+				if (!this.hasMore || this.loadingMore || this.loading) return
+				this.loadingMore = true
+				this.page += 1
+				await this.loadOrders(false)
+				this.loadingMore = false
 			},
 			cleanupUnpaid() {
 				uni.showModal({
@@ -206,7 +221,10 @@
 			return {
 				currentRole: 'all',
 				currentStatus: 'all',
-				loading: false
+				loading: false,
+				page: 1,
+				hasMore: true,
+				loadingMore: false
 			}
 		}
 	}

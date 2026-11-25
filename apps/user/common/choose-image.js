@@ -26,35 +26,40 @@ function wxF() {
 /**
  * 补隐私授权（尽力而为）。
  *
- * 返回 true = 已同意 / 不需要授权；false = 用户拒绝或接口报错。
- * 调用方拿到 false 也**不要**直接拦下选图：只把它当成「失败原因可能是这个」，
+ * 返回 { ok, need }：
+ *   ok   —— true = 已同意 / 不需要授权；false = 用户拒绝或接口报错。
+ *   need —— 微信报的「是否需要用户授权」（getPrivacySetting 原值）。
+ *           need=false 却仍然失败，说明不是「没同意」，而是后台隐私协议没声明这条权限
+ *           —— 现场排查最需要分清的就是这两种情况。
+ * 调用方拿到 ok=false 也**不要**直接拦下选图：只把它当成「失败原因可能是这个」，
  * 真正的判断交给 chooseImage 自己的结果，避免兜底反而挡住原本能用的账号。
  * 没有 getPrivacySetting 的基础库说明还没启用隐私校验，直接放行。
  */
 export function ensurePrivacy() {
 	return new Promise((resolve) => {
 		let settled = false
-		const finish = (ok) => {
+		const finish = (ok, need) => {
 			if (settled) return
 			settled = true
-			resolve(ok)
+			resolve({ ok, need })
 		}
 		const w = wxF()
-		if (!w || typeof w.getPrivacySetting !== 'function') return finish(true)
+		if (!w || typeof w.getPrivacySetting !== 'function') return finish(true, false)
 		// 只有 getPrivacySetting 没有 requirePrivacyAuthorize 的版本（2.32.3 以前），
 		// 说明还不会强制隐私校验，放行即可。
-		if (typeof w.requirePrivacyAuthorize !== 'function') return finish(true)
+		if (typeof w.requirePrivacyAuthorize !== 'function') return finish(true, false)
 
 		w.getPrivacySetting({
 			success: (res) => {
-				if (!res || !res.needAuthorization) return finish(true)
+				const need = Boolean(res && res.needAuthorization)
+				if (!need) return finish(true, false)
 				w.requirePrivacyAuthorize({
-					success: () => finish(true),
-					fail: () => finish(false)
+					success: () => finish(true, true),
+					fail: () => finish(false, true)
 				})
 			},
 			// 查不到就别拦着：宁可按以前的行为走，也不能因为兜底反而选不了图
-			fail: () => finish(true)
+			fail: () => finish(true, false)
 		})
 	})
 }
@@ -106,7 +111,8 @@ export function pickErrorText(reason) {
  * 反过来，如果这里因为接口异常就提前拦下，反而会让本来能选图的账号选不了图。
  */
 export async function chooseOneImage(opts = {}) {
-	const privacyOk = await ensurePrivacy()
+	const privacy = await ensurePrivacy()
+	const privacyOk = privacy.ok
 
 	return new Promise((resolve) => {
 		uni.chooseImage({
@@ -116,9 +122,9 @@ export async function chooseOneImage(opts = {}) {
 			success: (res) => {
 				const path = res && res.tempFilePaths && res.tempFilePaths[0]
 				if (!path) {
-					return resolve({ path: '', reason: 'fail', message: '没有取到图片，请重试', errMsg: '' })
+					return resolve({ path: '', reason: 'fail', message: '没有取到图片，请重试', errMsg: '', privacy })
 				}
-				resolve({ path, reason: '', message: '', errMsg: '' })
+				resolve({ path, reason: '', message: '', errMsg: '', privacy })
 			},
 			fail: (e) => {
 				const errMsg = (e && e.errMsg) || ''
@@ -126,8 +132,10 @@ export async function chooseOneImage(opts = {}) {
 				// 没同意的账号，微信不同版本的报错文案五花八门，统一归到「隐私授权」这条
 				if (!privacyOk && reason === 'fail') reason = 'privacy'
 				// 原始 errMsg 留在控制台：真机调试时能直接看到是隐私、权限还是别的
-				if (reason !== 'cancel') console.warn('[choose-image] 选图失败：', reason, errMsg)
-				resolve({ path: '', reason, message: pickErrorText(reason), errMsg })
+				if (reason !== 'cancel') {
+					console.warn('[choose-image] 选图失败：', reason, errMsg, 'needAuth=' + (privacy.need ? 1 : 0))
+				}
+				resolve({ path: '', reason, message: pickErrorText(reason), errMsg, privacy })
 			}
 		})
 	})

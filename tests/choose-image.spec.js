@@ -88,11 +88,11 @@ async function main() {
 
   console.log('\n[2] 没有 wx（H5/App/老基础库）时隐私授权直接放行')
   uninstall()
-  eq(await M.ensurePrivacy(), true, '无 wx → 放行')
+  eq((await M.ensurePrivacy()).ok, true, '无 wx → 放行')
   global.wx = {}
-  eq(await M.ensurePrivacy(), true, '没有 getPrivacySetting → 放行')
+  eq((await M.ensurePrivacy()).ok, true, '没有 getPrivacySetting → 放行')
   global.wx = { getPrivacySetting: () => {} }
-  eq(await M.ensurePrivacy(), true, '没有 requirePrivacyAuthorize → 放行')
+  eq((await M.ensurePrivacy()).ok, true, '没有 requirePrivacyAuthorize → 放行')
   global.wx = {
     getPrivacySetting(opts) {
       opts.success({ needAuthorization: false })
@@ -101,7 +101,9 @@ async function main() {
       throw new Error('不该调用')
     }
   }
-  eq(await M.ensurePrivacy(), true, '已授权 → 放行且不再弹窗')
+  const done1 = await M.ensurePrivacy()
+  eq(done1.ok, true, '已授权 → 放行且不再弹窗')
+  eq(done1.need, false, '并记下「微信没要求授权」')
 
   console.log('\n[3] 需要授权时走 requirePrivacyAuthorize')
   let asked = 0
@@ -114,7 +116,9 @@ async function main() {
       opts.success()
     }
   }
-  eq(await M.ensurePrivacy(), true, '用户同意 → true')
+  const done2 = await M.ensurePrivacy()
+  eq(done2.ok, true, '用户同意 → ok')
+  eq(done2.need, true, 'need 记下「微信要求过授权」')
   eq(asked, 1, '确实弹了一次授权')
 
   global.wx = {
@@ -125,7 +129,7 @@ async function main() {
       opts.fail({ errMsg: 'privacy deny' })
     }
   }
-  eq(await M.ensurePrivacy(), false, '用户拒绝 → false')
+  eq((await M.ensurePrivacy()).ok, false, '用户拒绝 → ok=false')
   delete global.wx
 
   console.log('\n[4] 选图：成功路径')
@@ -198,6 +202,27 @@ async function main() {
   ok(!!modal, '弹了提示')
   ok(modal.opts.content.indexOf('照片') >= 0, '文案写清楚去哪儿开权限：' + modal.opts.content)
   eq(calls.filter((c) => c.api === 'openSetting').length, 1, '点「去设置」后调 openSetting')
+
+  console.log('\n[10] 已同意过隐私授权，仍失败 → 一定要能区分出来（后台没声明）')
+  uninstall()
+  // 微信说「不需要授权」（用户早就同意过），但选图还是失败
+  global.wx = {
+    getPrivacySetting(opts) {
+      opts.success({ needAuthorization: false })
+    },
+    requirePrivacyAuthorize() {
+      throw new Error('不该调用')
+    }
+  }
+  calls = installFakeUni((opts) =>
+    opts.fail({ errMsg: 'chooseImage:fail api scope is not declared in the privacy agreement' })
+  )
+  r = await M.chooseOneImage()
+  eq(r.privacy.need, false, '把「微信没要求授权」如实带出来')
+  eq(r.privacy.ok, true, '授权这一步是通过的')
+  eq(r.reason, 'undeclared', '所以失败原因不能写成「没同意」')
+  ok(/管理员/.test(r.message), '要指向后台补声明：' + r.message)
+  delete global.wx
 
   uninstall()
 

@@ -123,6 +123,12 @@
 			</view>
 		</view>
 
+		<!-- 注销冷静期提示：15 天内可撤回，到期由定时任务自动匿名化 -->
+		<view class="deletion-banner" v-if="loggedIn && userInfo.deletion_pending">
+			<text class="deletion-text">注销申请处理中，15 天后自动删除账号资料</text>
+			<text class="deletion-action" @click="doCancelDeletion">撤回</text>
+		</view>
+
 		<!-- 底部：协议、反馈、注销；微信审核要求注销入口必须找得到 -->
 		<view class="legal-footer">
 			<view class="legal-link" @click="goToPage('legal')">
@@ -276,7 +282,16 @@ export default {
 		}
 	},
 	methods: {
-		...mapActions(['fetchUserInfo', 'updateUserInfo']),
+		...mapActions(['fetchUserInfo', 'updateUserInfo', 'cancelDeletion']),
+		async doCancelDeletion() {
+			try {
+				await this.cancelDeletion()
+				uni.showToast({ title: '已撤回注销申请', icon: 'success' })
+				await this.loadUserInfo()
+			} catch (e) {
+				uni.showToast({ title: e.message || '撤回失败', icon: 'none' })
+			}
+		},
 		money(v) {
 			return fmtMoney(v)
 		},
@@ -344,7 +359,8 @@ export default {
 						nickname: data.nickname || data.name || '',
 						mobile: data.mobile || '',
 						// 模板里的 riderStatusText 依赖这个字段，之前被丢掉了
-						rider_status: data.rider_status || 0
+						rider_status: data.rider_status || 0,
+						deletion_pending: !!data.deletion_pending
 					}
 					uni.setStorageSync('userInfo', this.userInfo)
 				}
@@ -825,6 +841,19 @@ export default {
 .legal-footer {
 	padding: 16rpx 0 8rpx;
 }
+
+.deletion-banner {
+	margin: 16rpx 24rpx 0;
+	padding: 20rpx 24rpx;
+	background: #fff7e6;
+	border: 1rpx solid #ffe0a3;
+	border-radius: 14rpx;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+}
+.deletion-text { flex: 1; font-size: 25rpx; color: #8a5a00; }
+.deletion-action { font-size: 26rpx; color: #007aff; padding-left: 20rpx; }
 
 .version-footer {
 	padding: 8rpx 0 32rpx;

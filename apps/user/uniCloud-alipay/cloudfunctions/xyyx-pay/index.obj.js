@@ -204,7 +204,12 @@ async function markPaid(outTradeNo, transactionId, payMode) {
       ? Number(task.pending_pay_cent) || 0
       : Number(task.amount_cent) || 0
   C.assert(amountCent > 0, 400, '支付金额异常')
-  const isTopup = C.dueCentOf(task) > 0
+
+  // 3.1 迟到支付：订单已经取消/已完成，钱却在这之后到账。
+  //     不能把订单改回「已付」——那笔钱会永远卡在托管里（取消单没有退款入口）。
+  //     这里只记账，紧接着按本次实收全额退回。
+  const closed = Number(task.status) === C.STATUS.CANCELLED || Number(task.status) === C.STATUS.DONE
+  const isTopup = !closed && C.dueCentOf(task) > 0
 
   const payment = {
     no: outTradeNo,
@@ -219,7 +224,7 @@ async function markPaid(outTradeNo, transactionId, payMode) {
   //    这里不再要求 pay_status != 'paid'：
   //    如果用户重复点支付、两笔都真的扣了钱，第二笔也必须记下来
   //    （多付的钱会变成可退额度，而不是凭空消失）。
-  //    幂等靠上面的「payments 里已有同一个 out_trade_no」判断。
+  //    幂等靠「payments 里已有同一个 out_trade_no」+ 下面的条件更新双保险。
   const clearPending = task.pending_pay_no === outTradeNo
 
   const patch = {
@@ -231,15 +236,41 @@ async function markPaid(outTradeNo, transactionId, payMode) {
     patch.pending_pay_no = ''
     patch.pending_pay_cent = 0
   }
-  if (task.pay_status !== 'paid') {
-    patch.pay_status = 'paid'
-    patch.pay_time = Date.now()
+  if (closed) {
+    patch.pay_status = 'refunding'
+    patch.due_cent = 0
+    if (!task.pay_time) patch.pay_time = Date.now()
     patch.pay_mode = payMode
     patch.transaction_id = transactionId || ''
-    patch.due_cent = 0
+  } else {
+    // 差价是否付清必须以「实收总额」重算，不能像以前那样无条件 due_cent=0：
+    // 用户拿改价前的旧预支付单付了钱时，实收可能仍小于订单金额。
+    const paidAfter = C.paidCentOf(task) + amountCent
+    const dueAfter = Math.max(0, (Number(task.amount_cent) || 0) - paidAfter)
+    patch.due_cent = dueAfter
+    patch.pay_status = dueAfter > 0 ? 'partial' : 'paid'
+    if (!task.pay_time) patch.pay_time = Date.now()
+    patch.pay_mode = payMode
+    patch.transaction_id = transactionId || ''
   }
 
-  const upd = await C.db.collection(C.COLL.tasks).where({ _id: task._id }).update(patch)
+  // 条件更新：同一个 out_trade_no 只允许写进去一次。
+  // 微信回调是「至少一次」投递，两个回调并发时以前会各 push 一条 payment、paid_cent 加两次。
+  const guard = { _id: task._id }
+  guard['payments.no'] = C.dbCmd.neq(outTradeNo)
+  let upd
+  try {
+    upd = await C.db.collection(C.COLL.tasks).where(guard).update(patch)
+  } catch (e) {
+    // 极少数数据库/驱动版本不支持对数组元素做条件更新：退化成按 _id 更新，
+    // 但仍然先复查一次 payments，避免把重复回调记两遍。
+    console.warn('[xyyx-pay] 条件更新不可用，退回普通更新：', e && e.message)
+    const latestFirst = await C.getTask(task._id)
+    if (C.paymentsOf(latestFirst).some((p) => p.no === outTradeNo)) {
+      return { alreadyPaid: true, taskId: task._id }
+    }
+    upd = await C.db.collection(C.COLL.tasks).where({ _id: task._id }).update(patch)
+  }
   if (!upd.updated) {
     const latest = await C.getTask(task._id)
     if (C.paymentsOf(latest).some((p) => p.no === outTradeNo)) {
@@ -264,7 +295,11 @@ async function markPaid(outTradeNo, transactionId, payMode) {
         uid: task.publisher_id,
         taskId: task._id,
         amountCent,
-        remark: isTopup ? `修改订单补差价 ¥${C.yuan(amountCent)}` : '下单支付，进入平台托管',
+        remark: closed
+          ? `订单已结束后的支付 ¥${C.yuan(amountCent)}（自动退回）`
+          : isTopup
+            ? `修改订单补差价 ¥${C.yuan(amountCent)}`
+            : '下单支付，进入平台托管',
         key: `escrow_in:${outTradeNo}`
       })
     )
@@ -272,6 +307,44 @@ async function markPaid(outTradeNo, transactionId, payMode) {
     // idempotency_key 冲突说明这笔流水已经记过，忽略即可
     console.warn('[xyyx-pay] escrow_in 重复记账已忽略', outTradeNo)
   }
+
+  // 3.2 已结束订单：立刻登记并提交退款（失败留标记，后台/定时任务补退）
+  if (closed) {
+    try {
+      const latest = await C.getTask(task._id)
+      const r = await C.beginRefund({
+        task: latest,
+        amountCent,
+        reason: '订单已取消/已结束，收到的支付款自动退回',
+        source: 'late_pay',
+        operator: 'system'
+      })
+      return {
+        alreadyPaid: false,
+        taskId: task._id,
+        isTopup: false,
+        amount: C.yuan(amountCent),
+        latePay: true,
+        refunded: true,
+        refundId: r.refundId,
+        refundStatus: r.status
+      }
+    } catch (e) {
+      // 回调不能因为退款失败而抛错（微信会重推 24 小时）；留标记让后台能扫到
+      console.error('[xyyx-pay] 迟到支付自动退款失败，需人工/定时补退', outTradeNo, e && e.message)
+      await C.db
+        .collection(C.COLL.tasks)
+        .doc(task._id)
+        .update({
+          pay_status: 'paid',
+          late_pay_need_refund: true,
+          late_pay_refund_error: String((e && e.message) || '退款失败').slice(0, 120),
+          update_time: Date.now()
+        })
+        .catch(() => {})
+    }
+  }
+
   return { alreadyPaid: false, taskId: task._id, isTopup, amount: C.yuan(amountCent) }
 }
 

@@ -164,7 +164,10 @@
 			if (this.loggedIn) this.fetchProfile().catch(() => {})
 		},
 		onPullDownRefresh() {
-			this.loadTaskList().finally(() => uni.stopPullDownRefresh())
+			this.loadTaskList(true).finally(() => uni.stopPullDownRefresh())
+		},
+		onReachBottom() {
+			this.loadMore()
 		},
 		methods: {
 			...mapActions(['fetchTaskList', 'acceptAgreement', 'fetchProfile']),
@@ -232,14 +235,33 @@
 				})
 			},
 
-			async loadTaskList() {
-				this.loading = true
+			async loadTaskList(reset = true) {
+				if (reset) {
+					this.page = 1
+					this.hasMore = true
+					this.loading = true
+				}
 				try {
-					await this.fetchTaskList({ status: 1, page: 1, pageSize: 50 })
+					const data = await this.fetchTaskList({ status: 1, page: this.page, pageSize: 20 })
+					this.hasMore = !!data.hasMore
 				} catch (e) {
 					// 未登录时大厅也能看，失败就安静地显示空态
 				} finally {
 					this.loading = false
+				}
+			},
+
+			async loadMore() {
+				if (!this.hasMore || this.loadingMore) return
+				this.loadingMore = true
+				this.page += 1
+				try {
+					const data = await this.fetchTaskList({ status: 1, page: this.page, pageSize: 20, append: true })
+					this.hasMore = !!data.hasMore
+				} catch (e) {
+					this.page -= 1
+				} finally {
+					this.loadingMore = false
 				}
 			},
 
@@ -301,6 +323,10 @@
 				sortType: 'time',
 				sortOrder: 'desc',
 				loading: false,
+				/** 大厅分页：触底加载下一页，别再一次性只取 50 条 */
+				page: 1,
+				hasMore: true,
+				loadingMore: false,
 				/** 正在接单的任务 id（按钮显示「接单中…」，同时防连点） */
 				grabBusy: ''
 			}

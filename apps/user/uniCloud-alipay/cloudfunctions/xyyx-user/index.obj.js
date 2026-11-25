@@ -208,7 +208,8 @@ const api = {
       list: listRes.data.map((t) => C.taskForUser(t, viewerId)),
       total: countRes.total,
       page,
-      pageSize
+      pageSize,
+      hasMore: page * pageSize < (countRes.total || 0)
     })
   },
 
@@ -233,6 +234,8 @@ const api = {
     const auth = await C.requireAuth(this)
     const role = ['publisher', 'runner'].includes(params.role) ? params.role : 'all'
     const status = params.status ? C.int(params.status, { min: 1, max: 5, name: '状态' }) : 0
+    const page = C.int(params.page || 1, { min: 1, max: 9999, name: '页码' })
+    const pageSize = C.int(params.pageSize || 20, { min: 1, max: 50, name: '每页条数' })
 
     const base =
       role === 'publisher'
@@ -242,7 +245,15 @@ const api = {
           : C.dbCmd.or({ publisher_id: auth.uid }, { runner_id: auth.uid })
     const where = status ? C.dbCmd.and(base, { status }) : base
 
-    const res = await C.db.collection(C.COLL.tasks).where(where).orderBy('create_time', 'desc').limit(50).get()
+    const [countRes, res] = await Promise.all([
+      C.db.collection(C.COLL.tasks).where(where).count(),
+      C.db.collection(C.COLL.tasks)
+        .where(where)
+        .orderBy('create_time', 'desc')
+        .skip((page - 1) * pageSize)
+        .limit(pageSize)
+        .get()
+    ])
     const list = res.data.map((t) => C.taskForUser(t, auth.uid))
 
     // 列表角标「待评价」：一次 in 查询补齐，避免每单查一次
@@ -258,7 +269,8 @@ const api = {
         t.reviewed = reviewed.has(t._id)
       })
     }
-    return C.ok({ list })
+    const total = countRes.total || 0
+    return C.ok({ list, total, page, pageSize, hasMore: page * pageSize < total })
   },
 
   /* ---------------- 修改订单 ---------------- */
@@ -757,7 +769,16 @@ const api = {
       const wallet = await C.db.collection(C.COLL.wallets).doc(auth.uid).get()
       const w = (wallet.data && wallet.data[0]) || {}
       C.assert(!(Number(w.balance_cent) > 0 || Number(w.frozen_cent) > 0), 400, '钱包里还有余额，提现后再申请注销')
-      await C.db.collection(C.COLL.users).doc(auth.uid).update({ deletion_requested_at: Date.now() })
+      await C.db.collection(C.COLL.users).doc(auth.uid).update({
+        deletion_requested_at: Date.now(),
+        deletion_status: 'pending',
+        update_time: Date.now()
+      })
+      await C.audit(C.AUDIT_ACTION.USER_DELETE_REQUEST, auth, {
+        targetType: 'user',
+        targetId: auth.uid,
+        detail: { content: content.slice(0, 80) }
+      })
     }
 
     await C.checkText(auth.uid, content, 2)
@@ -773,8 +794,27 @@ const api = {
 
     return C.ok(
       null,
-      type === 'delete_account' ? '注销申请已提交，我们会在 15 个工作日内处理' : '已收到，我们会在 15 个工作日内答复'
+      type === 'delete_account' ? '注销申请已提交，15 天后自动处理；期间可在「我的」页撤回' : '已收到，我们会在 15 个工作日内答复'
     )
+  },
+
+  /**
+   * 撤回注销申请（冷静期内）。
+   */
+  async cancelDeletion() {
+    const auth = await C.requireAuth(this)
+    const profile = await C.ensureProfile(auth.uid)
+    C.assert(profile.deletion_status === 'pending', 400, '当前没有待处理的注销申请')
+    await C.db.collection(C.COLL.users).doc(auth.uid).update({
+      deletion_requested_at: 0,
+      deletion_status: '',
+      update_time: Date.now()
+    })
+    await C.audit(C.AUDIT_ACTION.USER_DELETE_CANCEL, auth, {
+      targetType: 'user',
+      targetId: auth.uid
+    })
+    return C.ok({ deletion_pending: false }, '已撤回注销申请')
   }
 }
 
