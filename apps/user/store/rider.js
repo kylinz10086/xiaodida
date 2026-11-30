@@ -287,6 +287,13 @@ export default {
 			return res.data
 		},
 
+		/** 我的信誉分流水（只读；每条带订单号/标题，能对上哪一单扣的分） */
+		async fetchCreditLogs(_, limit = 50) {
+			const res = await api().listCreditLogs({ limit })
+			if (res.code !== 0) { handleAuthError(res); throw new Error(res.msg) }
+			return res.data || { list: [] }
+		},
+
 		/* ---------- 订单内聊天 ---------- */
 		async listChats() {
 			const res = await api().listChats()

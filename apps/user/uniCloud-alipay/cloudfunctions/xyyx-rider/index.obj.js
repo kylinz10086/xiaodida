@@ -82,7 +82,12 @@ const api = {
         today_count: todayList.length,
         today_income: C.yuan(todayIncomeCent),
         rating: profile.rating || 5,
-        rating_count: profile.rider_rating_count || 0
+        rating_count: profile.rider_rating_count || 0,
+        // 信誉分只读：骑手能看到自己的分和最近一次调整原因，改分只能找平台
+        credit_score: C.creditScoreOf(profile),
+        credit_level: C.creditLevelOf(C.creditScoreOf(profile)).text,
+        credit_level_key: C.creditLevelOf(C.creditScoreOf(profile)).key,
+        credit_score_reason: profile.credit_score_reason || ''
       },
       commission_rate: C.S().commissionRate,
       // 把这些也下发，骑手端不用再写死任何数字
@@ -435,7 +440,50 @@ const api = {
       })
     C.assert(upd.updated === 1, 409, '状态已变化，请刷新')
     await C.chatSystem(task, '骑手已放弃这一单，订单已回到大厅')
-    return C.ok(null, '已放弃，订单回到大厅')
+
+    // 放弃订单要扣信誉分：页面上一直写着「放弃订单将影响您的信用评分」，
+    // 这里把它落成真实规则，并写一条带订单号的流水，骑手/后台都能查。
+    let credit = null
+    try {
+      credit = await C.adjustCredit({
+        userId: auth.uid,
+        profile: auth.profile,
+        taskId: id,
+        taskTitle: task.title,
+        type: 'rider_abandon',
+        delta: -C.CREDIT_ABANDON_PENALTY,
+        reason: '骑手放弃订单',
+        operator: 'system'
+      })
+    } catch (e) {
+      console.warn('[xyyx-rider] 放弃订单扣信誉分失败:', e && e.message)
+    }
+
+    const tip = credit && credit.changed
+      ? `已放弃，订单回到大厅；信誉分 ${credit.delta}（当前 ${credit.after}）`
+      : '已放弃，订单回到大厅'
+    return C.ok(
+      {
+        credit_score: credit ? credit.after : C.creditScoreOf(auth.profile),
+        credit_delta: credit ? credit.delta : 0
+      },
+      tip
+    )
+  },
+
+  /**
+   * 我的信誉分流水（只读，只能看自己的）。
+   * 每条带订单号/订单标题：骑手能对上「这 2 分是哪一单扣的」。
+   */
+  async listCreditLogs(params = {}) {
+    const auth = await C.requireAuth(this)
+    const profile = await C.ensureProfile(auth.uid)
+    const limit = params.limit ? C.int(params.limit, { min: 1, max: 100, name: '条数' }) : 50
+    return C.ok({
+      list: await C.creditLogsOf({ userId: auth.uid, limit }),
+      credit_score: C.creditScoreOf(profile),
+      credit_level: C.creditLevelOf(C.creditScoreOf(profile)).text
+    })
   },
 
   /* ---------------- 我的任务 ---------------- */

@@ -271,7 +271,10 @@ const api = {
           out_bill_no: r.legacy ? '' : r._id,
           user_id: r.user_id,
           nickname: p.nickname || '未知用户',
-          mobile: C.maskMobile(p.mobile || ''),
+          // 后台对账要看真人：用实名 + 完整手机号，别再给脱敏号
+          // （这是 requireAdmin 之后的接口，用户端/骑手端拿不到这些字段）
+          real_name: p.real_name || '',
+          mobile: p.mobile || '',
           amount: C.yuan(r.amount_cent),
           amount_cent: r.amount_cent,
           state: r.state,
@@ -288,7 +291,7 @@ const api = {
       })
 
     const keywordHit = keyword
-      ? all.filter((r) => [r.user_id, r.nickname, r.out_bill_no, r.fail_reason].some((v) => String(v || '').toLowerCase().includes(keyword)))
+      ? all.filter((r) => [r.user_id, r.nickname, r.real_name, r.mobile, r.out_bill_no, r.fail_reason].some((v) => String(v || '').toLowerCase().includes(keyword)))
       : all
     const filtered = stateFilter ? keywordHit.filter((r) => r.state === stateFilter) : keywordHit
 
@@ -523,6 +526,7 @@ const api = {
     let rows = uniUsers.map((u) => {
       const p = pMap[u._id] || {}
       const roles = Array.isArray(u.role) ? u.role : [u.role]
+      const score = C.creditScoreOf(p)
       return {
         _id: u._id,
         username: u.username || '',
@@ -539,7 +543,9 @@ const api = {
         // 学号完整下发（15 位），另外给一份分段展示串，后台表格不会再挤成一团
         student_no: C.parseStudentNo(p.student_no).digits,
         student_no_display: C.parseStudentNo(p.student_no).display,
-        rider_apply_time: timeOf(p.rider_apply_time)
+        rider_apply_time: timeOf(p.rider_apply_time),
+        credit_score: score,
+        credit_level: C.creditLevelOf(score).text
       }
     })
 
@@ -586,6 +592,8 @@ const api = {
       .get()
     const rows = (res.data || []).map((p) => {
       const student = C.parseStudentNo(p.student_no)
+      const score = C.creditScoreOf(p)
+      const level = C.creditLevelOf(score)
       return {
         _id: p._id,
         nickname: p.nickname || '',
@@ -601,7 +609,13 @@ const api = {
         rider_status_text: RIDER_STATUS_TEXT[p.rider_status || 0] || '未申请',
         rider_apply_time: timeOf(p.rider_apply_time),
         rider_review_time: timeOf(p.rider_review_time),
-        rider_reject_reason: p.rider_reject_reason || ''
+        rider_reject_reason: p.rider_reject_reason || '',
+        // 信誉分：后台可改，列表里直接看当前分和等级
+        credit_score: score,
+        credit_level: level.text,
+        credit_level_key: level.key,
+        credit_score_reason: p.credit_score_reason || '',
+        credit_score_updated_time: timeOf(p.credit_score_updated_time)
       }
     })
     return C.ok({
@@ -690,6 +704,138 @@ const api = {
       detail: { action: 'reject', reason: reason || '审核未通过', from: profile.rider_status }
     })
     return C.ok({ status: 3 }, '已拒绝骑手申请')
+  },
+
+  /**
+   * 修改骑手信誉分（仅后台）
+   * params: { userId, score: 0-100, reason }
+   *
+   * 只允许改「已通过审核」的骑手；每次变动都会写一条 xyyx-credit-logs 流水，
+   * 后台「订单记录 / 信誉记录」和骑手本人都能查到这一分是谁、因为什么改的。
+   */
+  async setRiderCredit(params = {}) {
+    const auth = await C.requireAdmin(this)
+    const userId = C.str(params.userId || params._id, { min: 1, max: 64, name: '用户ID', required: true })
+    const score = C.int(params.score, {
+      min: C.CREDIT_SCORE_MIN,
+      max: C.CREDIT_SCORE_MAX,
+      name: '信誉分'
+    })
+    const reason = C.str(params.reason, { max: 100, name: '调整原因' })
+
+    const res = await C.db.collection(C.COLL.users).doc(userId).get()
+    const profile = (res.data && res.data[0]) || null
+    C.assert(profile, 404, '用户不存在')
+    C.assert((profile.rider_status || 0) === 2, 400, '只能调整已通过审核的骑手')
+
+    const r = await C.adjustCredit({
+      userId,
+      profile,
+      score,
+      type: 'admin',
+      reason: reason || '管理员调整',
+      operator: auth.uid
+    })
+    const level = C.creditLevelOf(r.after)
+    if (r.changed) {
+      await C.audit(C.AUDIT_ACTION.RIDER_CREDIT_SET, auth, {
+        targetType: 'user',
+        targetId: userId,
+        detail: { from: r.before, to: r.after, delta: r.delta, reason: reason || '管理员调整' }
+      })
+    }
+    return C.ok(
+      { credit_score: r.after, credit_level: level.text, credit_level_key: level.key, before: r.before },
+      r.changed ? `信誉分已改为 ${r.after}` : '信誉分没有变化'
+    )
+  },
+
+  /** 信誉分流水（后台查）：可按骑手 userId / 订单 taskId 过滤 */
+  async listCreditLogs(params = {}) {
+    await C.requireAdmin(this)
+    const userId = C.str(params.userId, { max: 64, name: '用户ID' })
+    const taskId = C.str(params.taskId, { max: 64, name: '订单ID' })
+    const limit = params.limit ? C.int(params.limit, { min: 1, max: 200, name: '条数' }) : 50
+    const list = await C.creditLogsOf({ userId, taskId, limit })
+    return C.ok({ list, total: list.length })
+  },
+
+  /**
+   * 订单记录（后台只读）
+   * params: { status: 0全部|1待接单|2进行中|3已完成|4已取消|5售后, page, pageSize, keyword }
+   *
+   * 订单上带骑手当前信誉分，方便后台对照「这一单放弃/取消对骑手信誉的影响」。
+   * 具体的加减分原因在 listCreditLogs({ taskId }) 里查。
+   */
+  async listOrders(params = {}) {
+    await C.requireAdmin(this)
+    const status = params.status ? C.int(params.status, { min: 1, max: 5, name: '状态' }) : 0
+    const page = C.int(params.page || 1, { min: 1, max: 9999, name: '页码' })
+    const pageSize = C.int(params.pageSize || 20, { min: 1, max: 100, name: '每页条数' })
+    const keyword = String(params.keyword || '').trim().toLowerCase()
+
+    const where = status ? { status } : {}
+    // 开发/校园场景数据量可控：先取最近 500 单，补资料后搜索、分页都在内存里做
+    const res = await C.db
+      .collection(C.COLL.tasks)
+      .where(where)
+      .orderBy('create_time', 'desc')
+      .limit(500)
+      .get()
+    const tasks = res.data || []
+
+    const profileMap = await profilesByIds(
+      Array.from(new Set(tasks.map((t) => t.runner_id || t.publisher_id).filter(Boolean)))
+    )
+
+    let rows = tasks.map((t) => {
+      const runner = profileMap[t.runner_id] || {}
+      const publisher = profileMap[t.publisher_id] || {}
+      const score = C.creditScoreOf(runner)
+      return {
+        _id: t._id,
+        title: t.title || '',
+        type: t.type || 0,
+        type_text: C.TASK_TYPE[t.type] || '其他',
+        status: t.status || 0,
+        status_text: C.STATUS_TEXT[t.status] || '',
+        amount: C.yuan(t.amount_cent),
+        amount_cent: Number(t.amount_cent) || 0,
+        rider_income: C.yuan(t.rider_income_cent),
+        refund: C.yuan(C.refundedNetCentOf(t)),
+        publisher_id: t.publisher_id || '',
+        publisher_nickname: publisher.nickname || t.publisher_name || '',
+        runner_id: t.runner_id || '',
+        runner_nickname: runner.nickname || t.runner_nickname || '',
+        runner_real_name: runner.real_name || '',
+        runner_mobile: runner.mobile || '',
+        runner_credit_score: score,
+        runner_credit_level: C.creditLevelOf(score).text,
+        runner_credit_level_key: C.creditLevelOf(score).key,
+        create_time: timeOf(t.create_time),
+        accept_time: timeOf(t.accept_time),
+        complete_time: timeOf(t.complete_time),
+        cancel_time: timeOf(t.cancel_time),
+        abandon_reason: t.abandon_reason || '',
+        cancel_reason: t.cancel_reason || ''
+      }
+    })
+
+    if (keyword) {
+      rows = rows.filter((r) =>
+        [r._id, r.title, r.publisher_id, r.publisher_nickname, r.runner_id, r.runner_nickname, r.runner_real_name]
+          .some((v) => String(v || '').toLowerCase().includes(keyword))
+      )
+    }
+
+    const total = rows.length
+    const start = (page - 1) * pageSize
+    return C.ok({
+      list: rows.slice(start, start + pageSize),
+      total,
+      page,
+      pageSize
+    })
   },
 
   /**

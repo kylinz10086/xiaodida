@@ -23,6 +23,16 @@ const dbCmd = db.command
 const SCHOOL = '浙江中医药大学'
 
 /**
+ * 骑手信誉分（0-100，默认满分）。
+ *
+ * 只允许管理后台调整，用户端/骑手端都只能读。老账号档案里没有这个字段，
+ * 一律按默认满分算 —— 这样加字段不用写数据迁移脚本。
+ */
+const CREDIT_SCORE_DEFAULT = 100
+const CREDIT_SCORE_MIN = 0
+const CREDIT_SCORE_MAX = 100
+
+/**
  * 默认值 = 代码兜底。真实生效值来自数据库 `xyyx-settings` 集合里 _id 为 `app` 的那条文档。
  * 后台「系统设置」页改了立刻生效（每个云函数实例缓存 60 秒）。
  *
@@ -332,7 +342,10 @@ const COLL = {
   // 只写不删，出问题靠它回溯。schema 同样对客户端全禁。
   audit: 'xyyx-audit-logs',
   // 内容安全：命中违规的文本/图片在这里留一份，供人工复核和申诉。
-  moderation: 'xyyx-moderation'
+  moderation: 'xyyx-moderation',
+  // 信誉分流水：每次加减分都留一条，订单相关的会带 task_id/task_title，
+  // 后台和骑手本人能查到「这一分是因为哪一单扣的」。
+  creditLogs: 'xyyx-credit-logs'
 }
 
 const TX_TYPE = {
@@ -645,6 +658,144 @@ async function rateLimit(auth, action, max, windowMs = 60 * 1000) {
 /* 用户资料                                                            */
 /* ------------------------------------------------------------------ */
 
+/** 读取信誉分：缺失/脏数据都回落到默认值，业务层不用每处判空 */
+function creditScoreOf(profile) {
+  const n = Number(profile && profile.credit_score)
+  if (!Number.isFinite(n)) return CREDIT_SCORE_DEFAULT
+  return Math.min(CREDIT_SCORE_MAX, Math.max(CREDIT_SCORE_MIN, Math.round(n)))
+}
+
+/** 信誉分等级：后台和骑手端共用一套文案，避免两边各写一套判断 */
+function creditLevelOf(score) {
+  const n = Number(score)
+  if (!Number.isFinite(n)) return { key: 'normal', text: '一般' }
+  if (n >= 90) return { key: 'excellent', text: '优秀' }
+  if (n >= 70) return { key: 'good', text: '良好' }
+  if (n >= 50) return { key: 'normal', text: '一般' }
+  return { key: 'bad', text: '待改进' }
+}
+
+/** 信誉分流水类型（后台/骑手端共用文案） */
+const CREDIT_LOG_TYPE_TEXT = {
+  admin: '管理员调整',
+  rider_abandon: '骑手放弃订单',
+  system: '系统调整'
+}
+
+/** 骑手主动放弃一单扣多少信誉分：和页面文案「放弃订单将影响信用评分」对齐 */
+const CREDIT_ABANDON_PENALTY = 2
+
+function creditTimeText(ts) {
+  const n = Number(ts) || 0
+  if (!n) return ''
+  return new Date(n + 8 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19)
+}
+
+/**
+ * 调整骑手信誉分并写一条流水。
+ *
+ * 两个入参二选一：
+ *   score  绝对分值（管理后台用，想给多少给多少）
+ *   delta  相对增减（业务规则用，比如放弃订单 -2）
+ *
+ * 流水写失败不影响主流程（信誉分本身不是钱），但会打日志方便排查。
+ */
+async function adjustCredit(opts = {}) {
+  const uid = String(opts.userId || '')
+  assert(uid, 400, '用户ID不能为空')
+
+  let profile = opts.profile
+  if (!profile) {
+    const res = await db.collection(COLL.users).doc(uid).get()
+    profile = (res.data && res.data[0]) || null
+  }
+  assert(profile, 404, '用户不存在')
+
+  const before = creditScoreOf(profile)
+  let after = before
+  if (opts.score !== undefined && opts.score !== null && opts.score !== '') {
+    const n = Number(opts.score)
+    assert(Number.isFinite(n), 400, '信誉分必须是数字')
+    after = Math.min(CREDIT_SCORE_MAX, Math.max(CREDIT_SCORE_MIN, Math.round(n)))
+  } else {
+    const n = Number(opts.delta) || 0
+    after = Math.min(CREDIT_SCORE_MAX, Math.max(CREDIT_SCORE_MIN, before + Math.round(n)))
+  }
+
+  // 分值没变化就不写流水：后台连点保存不会刷出一堆「0 分变动」
+  if (after === before) {
+    return { before, after, delta: 0, changed: false, level: creditLevelOf(after) }
+  }
+
+  const now = Date.now()
+  const reason = String(opts.reason || '').slice(0, 100)
+  await db.collection(COLL.users).doc(uid).update({
+    credit_score: after,
+    credit_score_updated_time: now,
+    credit_score_updated_by: String(opts.operator || ''),
+    credit_score_reason: reason,
+    update_time: now
+  })
+
+  try {
+    await db.collection(COLL.creditLogs).add({
+      user_id: uid,
+      task_id: String(opts.taskId || '').slice(0, 64),
+      task_title: String(opts.taskTitle || '').slice(0, 60),
+      type: String(opts.type || 'system').slice(0, 32),
+      delta: after - before,
+      before_score: before,
+      after_score: after,
+      reason: reason,
+      operator: String(opts.operator || '').slice(0, 64),
+      create_time: now
+    })
+  } catch (e) {
+    console.warn('[xyyx-credit] 流水写入失败:', uid, e && e.message)
+  }
+
+  return { before, after, delta: after - before, changed: true, level: creditLevelOf(after), time: now }
+}
+
+/** 查信誉分流水（新的在前）；调用方负责限定 userId，别让骑手看到别人的 */
+async function creditLogsOf(params = {}) {
+  const limit = Math.min(200, Math.max(1, Number(params.limit) || 50))
+  const where = {}
+  if (params.userId) where.user_id = String(params.userId)
+  if (params.taskId) where.task_id = String(params.taskId)
+
+  let rows = []
+  try {
+    let query = db.collection(COLL.creditLogs)
+    if (Object.keys(where).length) query = query.where(where)
+    const res = await query.orderBy('create_time', 'desc').limit(limit).get()
+    rows = res.data || []
+  } catch (e) {
+    // 集合还没建（schema 没上传）时不让整个页面崩，按空记录处理
+    rows = []
+  }
+
+  return rows.map((r) => {
+    const delta = Number(r.delta) || 0
+    return {
+      _id: r._id,
+      user_id: r.user_id || '',
+      task_id: r.task_id || '',
+      task_title: r.task_title || '',
+      type: r.type || '',
+      type_text: CREDIT_LOG_TYPE_TEXT[r.type || ''] || r.type || '',
+      delta: delta,
+      delta_text: delta > 0 ? '+' + delta : String(delta),
+      before_score: Number(r.before_score) || 0,
+      after_score: Number(r.after_score) || 0,
+      reason: r.reason || '',
+      operator: r.operator || '',
+      create_time: Number(r.create_time) || 0,
+      time_text: creditTimeText(r.create_time)
+    }
+  })
+}
+
 async function ensureProfile(uid, patch = {}) {
   const res = await db.collection(COLL.users).doc(uid).get()
   const exists = res.data && res.data[0]
@@ -670,6 +821,7 @@ async function ensureProfile(uid, patch = {}) {
     mobile: '',
     school: SCHOOL,
     rider_status: 0, // 0 未申请 1 审核中 2 已通过 3 已拒绝
+    credit_score: CREDIT_SCORE_DEFAULT,
     rating: 5,
     rating_count: 0,
     published_count: 0,
@@ -892,6 +1044,9 @@ function myProfile(profile) {
     rider_status: profile.rider_status || 0,
     rider_status_text: ['未申请', '审核中', '已通过', '已拒绝'][profile.rider_status || 0] || '未申请',
     rider_reject_reason: profile.rider_reject_reason || '',
+    // 信誉分：骑手在「骑手中心」能看见自己的分，但改不了（只有后台能改）
+    credit_score: creditScoreOf(profile),
+    credit_level: creditLevelOf(creditScoreOf(profile)).text,
     // 学籍截图：只回给本人（申请页要能显示「已经传过哪张」），后台走 admin.listRiders
     student_proof: profile.student_proof || '',
     student_proof_thumb: profile.student_proof_thumb || '',
@@ -2429,6 +2584,7 @@ async function chatSendToPeer(peerId, auth, content, opts = {}) {
 const AUDIT_ACTION = {
   RIDER_APPLY: 'rider.apply',
   RIDER_REVIEW: 'rider.review',
+  RIDER_CREDIT_SET: 'rider.credit.set',
   USER_BAN: 'user.ban',
   SETTINGS_SAVE: 'settings.save',
   PAY_REFUND: 'pay.refund',
@@ -3163,6 +3319,15 @@ module.exports = {
   checkNonce,
   rateLimit,
   ensureProfile,
+  creditScoreOf,
+  creditLevelOf,
+  adjustCredit,
+  creditLogsOf,
+  CREDIT_ABANDON_PENALTY,
+  CREDIT_LOG_TYPE_TEXT,
+  CREDIT_SCORE_DEFAULT,
+  CREDIT_SCORE_MIN,
+  CREDIT_SCORE_MAX,
   taskForUser,
   taskForRider,
   riderPublic,

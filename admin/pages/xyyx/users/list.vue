@@ -75,6 +75,10 @@
 				<view class="detail-row"><text class="detail-label">手机号</text><text>{{ detail.mobile || '-' }}</text></view>
 				<view class="detail-row"><text class="detail-label">角色</text><text>{{ detail.roleText }}</text></view>
 				<view class="detail-row"><text class="detail-label">骑手状态</text><text>{{ detail.rider_status_text }}</text></view>
+				<view class="detail-row" v-if="detail.rider_status === 2">
+					<text class="detail-label">信誉分</text>
+					<text>{{ detail.credit_score }} 分（{{ detail.credit_level }}）</text>
+				</view>
 				<view class="detail-row"><text class="detail-label">真实姓名</text><text>{{ detail.real_name || '-' }}</text></view>
 				<view class="detail-row">
 					<text class="detail-label">学号</text>

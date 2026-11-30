@@ -17,7 +17,8 @@ const PATHS = {
   common: path.join(CF, 'common/xyyx-common/index.js'),
   user: path.join(CF, 'xyyx-user/index.obj.js'),
   rider: path.join(CF, 'xyyx-rider/index.obj.js'),
-  pay: path.join(CF, 'xyyx-pay/index.obj.js')
+  pay: path.join(CF, 'xyyx-pay/index.obj.js'),
+  admin: path.join(CF, 'xyyx-admin/index.obj.js')
 }
 
 /* ---------------- 内存数据库 ---------------- */
@@ -87,6 +88,8 @@ function addDoc(name, doc) {
 
 function docApi(name, id) {
   return {
+    /** 字段裁剪在内存库里没有意义，返回自己让链式调用继续 */
+    field() { return this },
     async get() {
       const d = coll(name).get(id)
       return { data: d ? [d] : [] }
@@ -207,6 +210,7 @@ function createEnv(options = {}) {
   const userObj = require(PATHS.user)
   const riderObj = require(PATHS.rider)
   const payObj = require(PATHS.pay)
+  const adminObj = require(PATHS.admin)
 
   let nonceSeq = 0
   const meta = () => ({
@@ -224,6 +228,7 @@ function createEnv(options = {}) {
     userObj,
     riderObj,
     payObj,
+    adminObj,
     ctx,
     meta,
     coll,

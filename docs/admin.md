@@ -12,8 +12,11 @@
 | 页面 | 路径 | 功能 |
 | --- | --- | --- |
 | 用户数据 | `#/pages/xyyx/users/list` | 查看全部账号：昵称、用户名、手机号、角色、骑手状态、真实姓名、学号、注册时间；支持关键词搜索、分页、详情弹窗 |
-| 骑手审核 | `#/pages/xyyx/riders/list` | 待审核 / 已通过 / 已拒绝 / 全部；通过、拒绝（可填原因）、分页 |
+| 骑手审核 | `#/pages/xyyx/riders/list` | 待审核 / 已通过 / 已拒绝 / 全部；通过、拒绝（可填原因）、**改信誉分、看信誉记录**、分页 |
+| 订单记录 | `#/pages/xyyx/orders/list` | 全部订单：标题、类型、状态、发布人、骑手（实名/手机号/当前信誉分）、金额、时间；每单可查「信誉记录」 |
+| 提现记录 | `#/pages/xyyx/withdrawals/list` | 提现流水用**真实姓名 + 完整手机号**，方便对账/联系骑手 |
 | 骑手状态 | 同上 | 通过后 `rider_status=2`，用户端立刻可抢单；拒绝后 `rider_status=3` 并记录原因 |
+| 骑手信誉分 | 骑手审核页 | 0-100，默认 100；可手改并填原因，写入 `xyyx-credit-logs` + 审计日志；骑手放弃订单自动 -2 |
 
 数据来源：`xyyx-admin` 云对象（`apps/user/uniCloud-alipay/cloudfunctions/xyyx-admin`），
 **不把 `xyyx-users` 的读写权限开放给浏览器**；所有列表/审核先过 `requireAdmin`。
@@ -97,8 +100,20 @@ $cli = "F:\HBuilderX.5.05.2026032417\HBuilderX\cli.exe"
 xyyx-admin.listUsers({ page, pageSize, keyword })
 xyyx-admin.listRiders({ status, page, pageSize })
 xyyx-admin.reviewRider({ userId, action: 'approve'|'reject', reason })
+xyyx-admin.setRiderCredit({ userId, score: 0-100, reason })
+xyyx-admin.listCreditLogs({ userId?, taskId?, limit? })
+xyyx-admin.listOrders({ status?, page?, pageSize?, keyword? })
+xyyx-admin.listWithdrawals({ page?, pageSize?, keyword? })
 xyyx-admin.overview()
 ```
+
+> 信誉分只允许调「已通过」的骑手；0-100 整数，非法值返回 400。
+> 每次改分（以及骑手放弃订单自动 -2）都会写 `xyyx-credit-logs`，
+> 订单号/标题一起存，骑手在「骑手中心 → 信誉记录」也能看到。
+>
+> 上线前记得把 `xyyx-users.schema.json`（新增 `credit_score*` 字段）和
+> `xyyx-credit-logs.schema.json` 一起上传（HBuilderX 右键 database → 上传所有 DB Schema，
+> 或走 `tools/scripts/deploy-cloud.ps1`）；索引 `xyyx-credit-logs.index.json` 去 uniCloud 控制台建。
 
 ---
 

@@ -53,8 +53,9 @@
 
 			<uni-table :loading="loading" border stripe emptyText="还没有提现记录">
 				<uni-tr>
-					<uni-th align="center" width="150">用户</uni-th>
-					<uni-th align="center" width="120">手机号</uni-th>
+					<uni-th align="center" width="110">昵称</uni-th>
+					<uni-th align="center" width="110">真实姓名</uni-th>
+					<uni-th align="center" width="130">手机号</uni-th>
 					<uni-th align="center" width="90">金额</uni-th>
 					<uni-th align="center" width="130">状态</uni-th>
 					<uni-th align="center" width="160">时间</uni-th>
@@ -63,7 +64,12 @@
 				</uni-tr>
 				<uni-tr v-for="item in list" :key="item._id">
 					<uni-td align="center">{{ item.nickname }}</uni-td>
-					<uni-td align="center">{{ item.mobile || '-' }}</uni-td>
+					<uni-td align="center">
+						<text :class="{ 'real-name': item.real_name }">{{ item.real_name || '-' }}</text>
+					</uni-td>
+					<uni-td align="center">
+						<text class="mobile">{{ item.mobile || '-' }}</text>
+					</uni-td>
 					<uni-td align="center">
 						<text class="amount">¥{{ item.amount }}</text>
 					</uni-td>
@@ -251,6 +257,12 @@
 	}
 
 	.amount { color: #eb5757; font-weight: 600; }
+	.real-name { font-weight: 600; color: #1c1c1e; }
+	.mobile {
+		font-family: Menlo, Consolas, 'Courier New', monospace;
+		font-size: 12px;
+		color: #303133;
+	}
 	.recon { margin-left: 6px; }
 	.mono { font-family: Consolas, monospace; font-size: 12px; color: #666; }
 	.reason { font-size: 12px; color: #eb5757; }

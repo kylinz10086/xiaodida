@@ -299,6 +299,12 @@
 					}
 				},
 				{
+					"path": "orders/list",
+					"style": {
+						"navigationBarTitleText": "订单记录"
+					}
+				},
+				{
 					"path": "refunds/list",
 					"style": {
 						"navigationBarTitleText": "退款记录"

@@ -28,6 +28,18 @@
 			</view>
 		</view>
 
+		<!-- 信誉分：只读，改分只能找平台；点进去看每一单/每次调整的记录 -->
+		<view class="credit-card" v-if="riderStatus === 2" @click="go('/pages/rider/credit')">
+			<view class="credit-info">
+				<text class="credit-name">我的信誉分</text>
+				<text class="credit-desc">{{ creditDesc }}</text>
+			</view>
+			<view class="credit-right">
+				<text :class="['credit-num', 'credit-' + creditLevelKey]">{{ creditScore }}</text>
+				<text class="credit-level">{{ riderInfo.credit_level || '优秀' }} ›</text>
+			</view>
+		</view>
+
 		<!-- 我的资料：学号在这里必须完整显示 -->
 		<view class="card profile-card">
 			<view class="card-title">
@@ -104,6 +116,11 @@
 				<text class="row-balance">¥{{ money(profile.wallet && profile.wallet.balance) }}</text>
 				<text class="arrow">›</text>
 			</view>
+			<view class="row-cell" v-if="riderStatus === 2" @click="go('/pages/rider/credit')">
+				<text class="row-label">信誉记录（含订单影响）</text>
+				<text class="row-balance credit-balance">{{ creditScore }} 分</text>
+				<text class="arrow">›</text>
+			</view>
 			<view class="row-cell" v-if="riderStatus !== 2" @click="go('/pages/rider/apply')">
 				<text class="row-label">{{ riderStatus === 3 ? '重新提交骑手申请' : '申请成为骑手' }}</text>
 				<text class="arrow">›</text>
@@ -152,7 +169,21 @@
 			return { chatUnread: 0 }
 		},
 		computed: {
-			...mapGetters('rider', ['profile', 'riderStatus', 'riderStatusText', 'riderInfo'])
+			...mapGetters('rider', ['profile', 'riderStatus', 'riderStatusText', 'riderInfo']),
+			creditScore() {
+				const n = Number(this.riderInfo && this.riderInfo.credit_score)
+				return Number.isFinite(n) ? n : 100
+			},
+			creditLevelKey() {
+				if (this.creditScore >= 90) return 'excellent'
+				if (this.creditScore >= 70) return 'good'
+				if (this.creditScore >= 50) return 'normal'
+				return 'bad'
+			},
+			creditDesc() {
+				const reason = (this.riderInfo && this.riderInfo.credit_score_reason) || ''
+				return reason ? `最近调整：${reason}` : '按时送达、不随意放弃订单，信誉分就能保持在高位'
+			}
 		},
 		onShow() {
 			this.load()
@@ -225,6 +256,32 @@
 	.stat-line { width: 1rpx; height: 44rpx; background: rgba(255, 255, 255, 0.25); }
 	.num { font-size: 38rpx; font-weight: 700; }
 	.label { margin-top: 6rpx; font-size: 21rpx; opacity: 0.82; }
+
+	/* 信誉分卡片：放在顶部，骑手一进来就能看见自己的分 */
+	.credit-card {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		background: #fff;
+		border-radius: 20rpx;
+		padding: 28rpx 30rpx;
+		margin-bottom: 20rpx;
+		box-shadow: 0 4rpx 20rpx rgba(0, 0, 0, 0.04);
+
+		&:active { opacity: 0.75; }
+	}
+
+	.credit-info { display: flex; flex-direction: column; min-width: 0; }
+	.credit-name { font-size: 29rpx; font-weight: 700; color: #1c1f24; }
+	.credit-desc { margin-top: 8rpx; font-size: 22rpx; color: #9aa1ad; line-height: 1.5; }
+	.credit-right { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; }
+	.credit-num { font-size: 52rpx; font-weight: 800; color: #1677ff; line-height: 1; }
+	.credit-num.credit-excellent { color: #12a150; }
+	.credit-num.credit-good { color: #1677ff; }
+	.credit-num.credit-normal { color: #d48806; }
+	.credit-num.credit-bad { color: #d4380d; }
+	.credit-level { margin-top: 8rpx; font-size: 22rpx; color: #9aa1ad; }
+	.credit-balance { color: #1677ff; }
 
 	.profile-card { padding-bottom: 20rpx; }
 

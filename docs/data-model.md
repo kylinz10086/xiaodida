@@ -17,6 +17,8 @@
 | `rider_status` | int | 0 未申请 / 1 审核中 / 2 已通过 / 3 已拒绝 |
 | `real_name` `student_no` | string | **仅平台审核可见，任何端都不下发** |
 | `rating` `rider_rating_count` | double / int | 骑手评分与评价次数 |
+| `credit_score` | int | **骑手信誉分 0-100，默认 100**；只由后台调整，骑手端只读 |
+| `credit_score_updated_time` `credit_score_updated_by` `credit_score_reason` | timestamp / string / string | 最近一次信誉分调整的时间、操作人、原因 |
 | `published_count` `accepted_count` | int | 发布数 / 完成数 |
 | `total_income_cent` | int | 累计收入（分） |
 
@@ -137,7 +139,28 @@
 
 ---
 
-## 10. 数据库初始化
+## 10. `xyyx-credit-logs` —— 骑手信誉分流水
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `user_id` | string | 被调整信誉分的骑手 uid |
+| `task_id` `task_title` | string | 关联订单（管理员直接调整可空）；标题冗余存一份，骑手/后台不用再查订单 |
+| `type` | string | `admin` 管理员调整 / `rider_abandon` 骑手放弃订单 / `system` |
+| `delta` | int | 本次变动分值，负数为扣分 |
+| `before_score` `after_score` | int | 变动前后分值 |
+| `reason` | string | 调整原因 |
+| `operator` | string | 管理员 uid 或 `system` |
+| `create_time` | timestamp | 变动时间 |
+
+索引：`(user_id, create_time)`、`(task_id, create_time)`。`permission` 同样为 `false`，
+后台走 `xyyx-admin.listCreditLogs`，骑手走 `xyyx-rider.listCreditLogs`（强制只查自己）。
+
+> 信誉分不是评价分：`rating` 是用户打分，`credit_score` 是平台风控/运营用的信誉分，
+> 两者互不覆盖。骑手主动放弃订单会扣 2 分（`CREDIT_ABANDON_PENALTY`）。
+
+---
+
+## 11. 数据库初始化
 
 `apps/user/uniCloud-alipay/database/db_init.json` 列出了所有集合。
 HBuilderX：右键 `database` → 上传所有 DB Schema → 右键 `db_init.json` → 初始化云数据库。

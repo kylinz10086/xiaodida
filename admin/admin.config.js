@@ -93,6 +93,11 @@ export default {
 				text: '骑手审核',
 				value: '/pages/xyyx/riders/list'
 			}, {
+				menu_id: "xyyx-orders",
+				icon: 'admin-icons-table',
+				text: '订单记录',
+				value: '/pages/xyyx/orders/list'
+			}, {
 				menu_id: "xyyx-refunds",
 				icon: 'admin-icons-table',
 				text: '退款记录',

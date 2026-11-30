@@ -16,6 +16,9 @@ node tests/image-flow.spec.js
 # 提现：自动处理 + 风控（认证、单笔/单日上限、冷却、冻结退回、0 元起提）（47 项断言）
 node tests/withdraw-flow.spec.js
 
+# 信誉分：后台改分 / 放弃订单自动扣分 / 订单记录 / 提现实名+手机号（52 项断言）
+node tests/credit-flow.spec.js
+
 # 选图兜底：隐私授权 / 相册权限 / 用户取消 分别怎么处理（36 项断言，纯前端）
 node tests/choose-image.spec.js
 

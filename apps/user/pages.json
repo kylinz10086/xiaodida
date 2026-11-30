@@ -157,6 +157,14 @@
 			}
 		},
 		{
+			"path": "pages/rider/credit",
+			"style": {
+				"navigationBarTitleText": "信誉记录",
+				"enablePullDownRefresh": true,
+				"backgroundTextStyle": "dark"
+			}
+		},
+		{
 			"path": "pages/rider/apply",
 			"style": {
 				"navigationBarTitleText": "申请成为骑手"

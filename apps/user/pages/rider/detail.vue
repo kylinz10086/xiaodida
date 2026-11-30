@@ -353,14 +353,14 @@
 				if (this.busyId) return
 				uni.showModal({
 					title: '放弃任务',
-					content: '放弃后订单会退回大厅给其他骑手，一天内放弃超过 5 单会被临时限制接单。',
+					content: '放弃后订单会退回大厅给其他骑手，并扣 2 点信誉分；一天内放弃超过 5 单会被临时限制接单。',
 					confirmText: '放弃',
 					confirmColor: '#FF3B30',
 					success: async (r) => {
 						if (!r.confirm) return
 						try {
-							await this.abandonTask({ taskId: this.id, reason: '骑手放弃' })
-							uni.showToast({ title: '已放弃', icon: 'none' })
+							const res = await this.abandonTask({ taskId: this.id, reason: '骑手放弃' })
+							uni.showToast({ title: (res && res.msg) || '已放弃', icon: 'none' })
 							setTimeout(() => uni.navigateBack(), 600)
 						} catch (e) {
 							uni.showToast({ title: errText(e, '操作失败'), icon: 'none' })

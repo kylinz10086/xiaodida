@@ -61,16 +61,17 @@
 
 | 方法 | 参数 | 说明 |
 | --- | --- | --- |
-| `getProfile()` | — | 资料 + 钱包 + 骑手统计（完成数/进行中/评分） |
+| `getProfile()` | — | 资料 + 钱包 + 骑手统计（完成数/进行中/评分/**信誉分**） |
 | `applyRider(data)` | `{real_name, student_no, mobile}` | 申请成为骑手，状态置 1 |
 | `updateProfile(data)` | `{nickname?, avatar?, mobile?}` | 改资料 |
+| `listCreditLogs(params)` | `{limit?}` | 我的信誉分流水（只能看自己，带订单号/标题） |
 | `listHall(params)` | `{type?, page?, pageSize?}` | 抢单大厅（接单前视图） |
 | `getTaskDetail(taskId)` | | 订单详情（接单前看不到联系方式） |
 | `grabTask(taskId)` | | 抢单，用状态 CAS 防并发 |
 | `markPicked(taskId, meta, proofImage?)` | | 标记已取件；`proofImage` 为可选留痕图片 fileID |
 | `markDelivered(taskId, meta, proofImage?)` | | 标记已送达，写 `auto_confirm_at`；可带送达留痕 |
 | `uploadImage(data)` | `{base64, ext, dir}` | 服务端中转上传图片 |
-| `abandonTask(taskId, reason)` | | 放弃，订单回到大厅 |
+| `abandonTask(taskId, reason)` | | 放弃，订单回到大厅；**自动扣 2 点信誉分**并写流水 |
 | `listMyJobs(params)` | `{status?}` | 我的任务 |
 | `getWallet()` | — | 余额 + 最近 50 条流水 |
 | `requestWithdraw(data)` | `{amount}` | 提现（自动处理，不再人工审核）。最低 1 元、单笔 ≤200 元、每天 ≤20 次、单日累计 ≤500 元、两次间隔 1 分钟 |
@@ -110,7 +111,26 @@ pending ──▶ WAIT_USER_CONFIRM ──▶ TRANSFERING ──▶ SUCCESS
 
 ---
 
-## 四、错误码
+## 四、xyyx-admin（管理后台）
+
+所有方法先过 `requireAdmin`（`uni-id-users.role` 或 `xyyx-users.role` 含 `admin`）。
+
+| 方法 | 参数 | 说明 |
+| --- | --- | --- |
+| `listUsers(params)` | `{page?, pageSize?, keyword?}` | 用户列表，骑手带 `credit_score` / `credit_level` |
+| `listRiders(params)` | `{status?, page?, pageSize?}` | 骑手审核列表，带 `credit_score` / `credit_level` |
+| `reviewRider(params)` | `{userId, action:'approve'\|'reject', reason?}` | 通过/拒绝骑手 |
+| `setRiderCredit(params)` | `{userId, score(0-100 整数), reason?}` | **改骑手信誉分**；只允许已通过骑手，写信誉流水 + 审计日志 |
+| `listCreditLogs(params)` | `{userId?, taskId?, limit?}` | 信誉分流水，可按骑手/订单过滤 |
+| `listOrders(params)` | `{status?, page?, pageSize?, keyword?}` | **订单记录**；带骑手当前信誉分、实名、手机号 |
+| `listWithdrawals(params)` | `{page?, pageSize?, keyword?}` | 提现记录；返回真实姓名 + 完整手机号（后台专用） |
+
+> 信誉分默认 100（0-100）。老账号档案里没有 `credit_score` 时按 100 算，无需迁移。
+> 骑手主动放弃订单会自动扣 `CREDIT_ABANDON_PENALTY`（当前 2）分，流水里带 `task_id` / `task_title`。
+
+---
+
+## 五、错误码
 
 | code | 含义 |
 | --- | --- |
@@ -125,7 +145,7 @@ pending ──▶ WAIT_USER_CONFIRM ──▶ TRANSFERING ──▶ SUCCESS
 
 ---
 
-## 五、字段裁剪对照
+## 六、字段裁剪对照
 
 | 接口 | 使用视图 | 效果 |
 | --- | --- | --- |
@@ -135,7 +155,7 @@ pending ──▶ WAIT_USER_CONFIRM ──▶ TRANSFERING ──▶ SUCCESS
 
 ---
 
-## 六、订单内聊天
+## 七、订单内聊天
 
 - 集合：`xyyx-messages`，字段 `{task_id, from_id, to_id, content, type, read_at, create_time}`。
 - 权限：`permission:false`，客户端不直连；所有读写经过 `xyyx-user` / `xyyx-rider`。

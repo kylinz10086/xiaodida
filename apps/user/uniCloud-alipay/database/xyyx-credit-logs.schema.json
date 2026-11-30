@@ -1,0 +1,19 @@
+{
+  "bsonType": "object",
+  "required": ["user_id", "delta", "create_time"],
+  "permission": { "read": false, "create": false, "update": false, "delete": false },
+  "description": "骑手信誉分流水。每次加减分一条，订单相关的带 task_id/task_title。只允许云函数读写。",
+  "properties": {
+    "_id": { "description": "记录ID" },
+    "user_id": { "bsonType": "string", "description": "被调整信誉分的骑手 uid" },
+    "task_id": { "bsonType": "string", "description": "关联订单ID（管理员调整可空）" },
+    "task_title": { "bsonType": "string", "maxLength": 60, "description": "关联订单标题，后台/骑手直接展示，不用再查订单" },
+    "type": { "bsonType": "string", "description": "来源：admin 管理员调整 / rider_abandon 骑手放弃订单 / system 系统" },
+    "delta": { "bsonType": "int", "description": "本次变动分值，负数为扣分" },
+    "before_score": { "bsonType": "int", "description": "变动前分值" },
+    "after_score": { "bsonType": "int", "description": "变动后分值" },
+    "reason": { "bsonType": "string", "maxLength": 100, "description": "调整原因" },
+    "operator": { "bsonType": "string", "description": "操作人：管理员 uid 或 system" },
+    "create_time": { "bsonType": "timestamp", "description": "变动时间" }
+  }
+}
