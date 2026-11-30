@@ -37,7 +37,7 @@
     "rating": { "bsonType": "double", "description": "骑手评分 0-5" },
     "rider_rating_count": { "bsonType": "int", "description": "被评价次数" },
 
-    "credit_score": { "bsonType": "int", "minimum": 0, "maximum": 100, "description": "骑手信誉分 0-100，默认 100；只由后台调整，用户端/骑手端都不能改" },
+    "credit_score": { "bsonType": "int", "minimum": 0, "maximum": 100, "description": "骑手信誉分 0-100，默认 100；仅管理后台可调整，用户端/骑手端只读" },
     "credit_score_updated_time": { "bsonType": "timestamp", "description": "信誉分最近修改时间" },
     "credit_score_updated_by": { "bsonType": "string", "description": "信誉分最近修改人 uid" },
     "credit_score_reason": { "bsonType": "string", "maxLength": 100, "description": "信誉分最近一次调整原因（写进操作记录）" },
